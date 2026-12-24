@@ -6,7 +6,7 @@ The mobile libraries in the parent directory have their own version, flags and r
 
 | Target | Hardware H.264 | Without a GPU |
 | --- | --- | --- |
-| `windows-x64` | NVENC, QSV, AMF, Media Foundation | Media Foundation software encoder (part of Windows) |
+| `windows-x64` | NVENC, QSV, AMF | Media Foundation software encoder (part of Windows) |
 | `macos-arm64`, `macos-x64` | VideoToolbox | VideoToolbox software encoder (part of macOS) |
 | `linux-x64` | NVENC, QSV, VAAPI | OpenH264 (`lib/libopenh264.so.8`) |
 | `linux-arm64` | NVENC, VAAPI | OpenH264 (`lib/libopenh264.so.8`) |
@@ -34,6 +34,8 @@ app must sign both executables with its own Developer ID before notarization.
 
 Push a tag `server-v<FFmpeg version>-<build number>`, for example `server-v8.1.4-1`. When all tests pass,
 the workflow publishes the packages, the complete corresponding source, `SHA256SUMS.txt` and build provenance.
+
+The tag must match the version in `versions.env` and point to a commit on `develop`.
 
 To update FFmpeg, change the version and commit in `versions.env`. The server opens files from
 unknown origins, so follow FFmpeg's security releases promptly.

@@ -22,7 +22,7 @@ esac
 run() { local tool="$1"; shift; ${RUNNER:-} "${PKG}/${tool}${EXE}" "$@" </dev/null | tr -d '\r'; }
 
 # 1. License of the executables and of the package
-[[ -s "${PKG}/BUILD_INFO.txt" && -s "${PKG}/licenses/ffmpeg.txt" ]] || fail "BUILD_INFO.txt or license texts missing"
+[[ -s "${PKG}/BUILD_INFO.txt" && -s "${PKG}/licenses/ffmpeg.txt" && -s "${PKG}/licenses/ffmpeg-notices.txt" ]] || fail "BUILD_INFO.txt or license texts missing"
 for tool in ffmpeg ffprobe; do
   conf="$(run "${tool}" -hide_banner -buildconf)"
   grep -Eq -- '--enable-(gpl|nonfree|version3|libx264|libx265|libfdk)' <<<"${conf}" && fail "${tool}: forbidden configure option"
@@ -33,8 +33,10 @@ done
 pass "LGPL-only configuration"
 
 # 2. Only operating-system libraries may be needed at run time
-for tool in ffmpeg ffprobe; do
-  bin="${PKG}/${tool}${EXE}"
+BINARIES=("${PKG}/ffmpeg${EXE}" "${PKG}/ffprobe${EXE}")
+[[ "${OS}" != linux ]] || BINARIES+=("${PKG}/lib/libopenh264.so.8")
+[[ "${OS}" == macos ]] || command -v objdump >/dev/null || fail "objdump is required"
+for bin in "${BINARIES[@]}"; do
   case "${OS}" in
     linux)
       needed="$(objdump -p "${bin}" | awk '/NEEDED/{print $2}')"
@@ -43,19 +45,19 @@ for tool in ffmpeg ffprobe; do
       needed="$(otool -L "${bin}" | awk 'NR>1{print $1}')"
       allowed='^/(System/Library/Frameworks|usr/lib)/' ;;
     windows)
-      command -v objdump >/dev/null || { echo "[SKIP] objdump not available"; continue; }
       needed="$(objdump -p "${bin}" | awk '/DLL Name/{print tolower($3)}')"
       allowed='^(kernel32|user32|gdi32|advapi32|ole32|oleaut32|shell32|shlwapi|psapi|bcrypt|msvcrt|ucrtbase|uuid|version|cfgmgr32|setupapi|strmiids|mfuuid|mfplat|d3d11|dxgi|dxva2|d3d9|avicap32|api-ms-win-[a-z0-9-]+)\.dll$' ;;
   esac
-  [[ -n "${needed}" ]] || fail "${tool}: could not read dependencies"
+  [[ -n "${needed}" ]] || fail "${bin##*/}: could not read dependencies"
   extra="$(grep -Ev "${allowed}" <<<"${needed}" || true)"
-  [[ -z "${extra}" ]] || fail "${tool}: unexpected dependency: ${extra}"
+  [[ -z "${extra}" ]] || fail "${bin##*/}: unexpected dependency: ${extra}"
 done
 pass "No unexpected shared library dependency"
 
 # 3. No build machine paths
-for bin in "${PKG}/ffmpeg${EXE}" "${PKG}/ffprobe${EXE}" "${PKG}/BUILD_INFO.txt"; do
-  LC_ALL=C grep -aEo '/(Users|home)/[A-Za-z0-9._-]+/|hanbam-server-ffmpeg/(src|build|deps)' "${bin}" | head -3 | grep . && fail "Build path leaked into ${bin}"
+for bin in "${BINARIES[@]}" "${PKG}/BUILD_INFO.txt"; do
+  leaks="$(LC_ALL=C grep -aEo '/(Users|home)/[A-Za-z0-9._-]+/|[A-Za-z0-9._/-]*(hanbam-server-ffmpeg/(src|build|deps)|deps-(linux|windows|macos)-)[A-Za-z0-9._/-]*' "${bin}" | sort -u || true)"
+  [[ -z "${leaks}" ]] || fail "Build path leaked into ${bin##*/}: ${leaks}"
 done
 pass "No build machine path embedded"
 

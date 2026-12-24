@@ -10,7 +10,7 @@
 ## Security Design & Hardening
 
 1. **Strict Scope & Zero-Secret Policy:**
-   - This public repository contains exclusively LGPL v2.1 FFmpeg build scripts, unmodified canonical FFmpeg dynamic library packaging, and thin C11/JNI/Swift/Kotlin media wrapper classes.
+   - This public repository contains exclusively LGPL v2.1 FFmpeg build scripts, unmodified canonical FFmpeg dynamic library packaging and thin C11/JNI/Swift/Kotlin media wrapper classes for the mobile apps, and build scripts for the media server's separate `ffmpeg`/`ffprobe` executables (`server/`).
    - No credentials, API tokens, OAuth secrets, cloud account IDs, user data, or proprietary application logic are stored in this repository.
    - `./verify_lgpl.sh` automatically scans tracked files and release binaries for accidental secret patterns and developer host paths.
 2. **URI Validation & Protocol Allowlisting:**

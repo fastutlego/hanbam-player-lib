@@ -1,0 +1,125 @@
+name: server-ffmpeg
+
+# Builds and tests the media server's ffmpeg/ffprobe executables on real Windows,
+# macOS and Linux machines. Pushing a tag such as server-v8.1.4-1 publishes them.
+on:
+  pull_request:
+    paths: ["server/**", ".github/workflows/server-ffmpeg.yml"]
+  push:
+    tags: ["server-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: server-ffmpeg-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  HANBAM_SERVER_OUT: ${{ github.workspace }}/out
+
+jobs:
+  samples:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - run: server/make_samples.sh samples
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: samples, path: samples, retention-days: 7 }
+
+  linux-windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Built on Ubuntu 22.04 so the executables run on glibc 2.35 and newer.
+          - { target: linux-x64, runner: ubuntu-24.04, container: "ubuntu:22.04" }
+          - { target: linux-arm64, runner: ubuntu-24.04-arm, container: "ubuntu:22.04" }
+          - { target: windows-x64, runner: ubuntu-24.04, container: "ubuntu:24.04" }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: Build in ${{ matrix.container }}
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" -v "$HANBAM_SERVER_OUT:/out" -e HANBAM_SERVER_OUT=/out "${{ matrix.container }}" \
+            bash -c '/repo/server/install_deps.sh ${{ matrix.target }} >/dev/null && /repo/server/build.sh ${{ matrix.target }}'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-${{ matrix.target }}
+          path: |
+            out/*.tar.gz
+            out/*.zip
+          if-no-files-found: error
+
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [macos-arm64, macos-x64]
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: server/install_deps.sh
+      - run: server/build.sh ${{ matrix.target }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "package-${{ matrix.target }}", path: out/*.tar.gz, if-no-files-found: error }
+
+  # Every package is unpacked and exercised on the operating system it is made for.
+  test:
+    needs: [samples, linux-windows, macos]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: linux-x64, runner: ubuntu-22.04 }
+          - { target: linux-arm64, runner: ubuntu-22.04-arm }
+          - { target: windows-x64, runner: windows-2025 }
+          - { target: macos-arm64, runner: macos-15 }
+          - { target: macos-x64, runner: macos-15-intel }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    defaults:
+      run: { shell: bash }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: "package-${{ matrix.target }}", path: package }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: samples, path: samples }
+      - run: |
+          cd package
+          if compgen -G '*.zip' >/dev/null; then unzip -q ./*.zip; else tar -xzf ./*.tar.gz; fi
+      - run: server/verify.sh package/hanbam-server-ffmpeg-*-${{ matrix.target }} samples
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/server-v')
+    needs: test
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: package-*, path: out, merge-multiple: true }
+      # LGPL: the exact corresponding source is published next to the executables.
+      - run: server/build.sh sources
+      - run: cd out && sha256sum hanbam-server-ffmpeg-* > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with: { subject-path: "out/hanbam-server-ffmpeg-*" }
+      # Not marked "latest": that label stays with the mobile library releases.
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false \
+            --title "Media server FFmpeg executables $GITHUB_REF_NAME" \
+            --notes "LGPL-2.1-or-later ffmpeg and ffprobe for Windows, macOS and Linux, with corresponding source. See server/README.md."

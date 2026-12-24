@@ -5,6 +5,7 @@
 | Version | FFmpeg Base | Supported |
 | --- | --- | --- |
 | `v7.1.1-lgpl.x` | FFmpeg `7.1.1` (LGPL v2.1) | Yes |
+| `server-v8.1.4-x` | FFmpeg `8.1.4` (LGPL v2.1), media server executables | Yes |
 
 ## Security Design & Hardening
 

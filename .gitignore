@@ -37,3 +37,6 @@ dist/
 *.tar.gz
 *.tar.xz
 *.zip
+
+# Media server FFmpeg build output
+server/out/

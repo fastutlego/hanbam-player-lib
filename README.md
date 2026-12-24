@@ -5,6 +5,8 @@ Public **GNU Lesser General Public License Version 2.1 (LGPL v2.1)** library rep
 - The pure-FFmpeg C11/JNI wrapper library (`HanbamBridge` / `libhanbam_bridge`), and
 - Thin iOS Swift (`HanbamPlayerLib`) and Android Kotlin (`com.fastutle.hanbamplayer.player`) wrapper/loader classes.
 
+The [`server/`](server/README.md) directory separately builds LGPL `ffmpeg`/`ffprobe` executables for the desktop media server. Everything below describes the mobile libraries only.
+
 > Official License & Security Disclosure Page: <https://fastutle.com/licenses/hanbam-player>
 
 ## 1. LGPL v2.1 & Patent Compliance
@@ -30,7 +32,8 @@ hanbam-player-lib/
 ├── Package.swift                # SwiftPM manifest (HanbamPlayerLib + binary targets)
 ├── native/                      # Pure-FFmpeg C11/JNI wrapper & C11 unit tests
 ├── ios/Sources/HanbamPlayerLib/ # Thin Swift C-ABI wrapper & technical codec formatter
-└── android/src/main/java/       # Thin Kotlin JNI wrapper & dynamic library loader
+├── android/src/main/java/       # Thin Kotlin JNI wrapper & dynamic library loader
+└── server/                      # Media server ffmpeg/ffprobe executables (separate version & releases)
 ```
 
 ## 3. Reproducing & Verifying Locally

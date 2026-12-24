@@ -1,0 +1,12 @@
+build/
+out/
+dist/
+.build/
+*.tar.gz
+*.tar.xz
+*.zip
+*.so
+*.dylib
+*.a
+*.xcframework
+.DS_Store

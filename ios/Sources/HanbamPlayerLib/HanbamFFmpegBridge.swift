@@ -132,29 +132,60 @@ public final class HanbamFFmpegBridge {
         var rw_timeout_us: Int64
         var reconnect_enable: UInt8
         var reconnect_streamed: UInt8
+        var _pad0: UInt16 = 0
         var reconnect_delay_max_s: UInt32
         var range_prefetch_bytes: UInt64
         var seek_prefetch_window_bytes: UInt64
         var max_ring_buffer_bytes: UInt64
-    }
 
-    private struct CPCMExtractConfig {
-        var target_sample_rate: Int32
-        var target_channels: Int32
-        var bytes_per_sample: UInt32
-        var chunk_duration_ms: UInt32
-        var max_memory_budget_bytes: Int
+        static func defaultProfile(for kind: NetworkStreamProfileKind) -> CStreamBufferProfile {
+            switch kind {
+            case .lanSMB:
+                return CStreamBufferProfile(
+                    probesize_bytes: 1_024 * 1_024,
+                    analyzeduration_us: 1_500_000,
+                    rw_timeout_us: 5_000_000,
+                    reconnect_enable: 1,
+                    reconnect_streamed: 1,
+                    reconnect_delay_max_s: 3,
+                    range_prefetch_bytes: 1_024 * 1_024,
+                    seek_prefetch_window_bytes: 2 * 1_024 * 1_024,
+                    max_ring_buffer_bytes: 16 * 1_024 * 1_024
+                )
+            case .wanWebDAV:
+                return CStreamBufferProfile(
+                    probesize_bytes: 2 * 1_024 * 1_024,
+                    analyzeduration_us: 3_000_000,
+                    rw_timeout_us: 10_000_000,
+                    reconnect_enable: 1,
+                    reconnect_streamed: 1,
+                    reconnect_delay_max_s: 5,
+                    range_prefetch_bytes: 2 * 1_024 * 1_024,
+                    seek_prefetch_window_bytes: 4 * 1_024 * 1_024,
+                    max_ring_buffer_bytes: 32 * 1_024 * 1_024
+                )
+            case .local:
+                return CStreamBufferProfile(
+                    probesize_bytes: 512 * 1_024,
+                    analyzeduration_us: 500_000,
+                    rw_timeout_us: 2_000_000,
+                    reconnect_enable: 0,
+                    reconnect_streamed: 0,
+                    reconnect_delay_max_s: 0,
+                    range_prefetch_bytes: 256 * 1_024,
+                    seek_prefetch_window_bytes: 512 * 1_024,
+                    max_ring_buffer_bytes: 4 * 1_024 * 1_024
+                )
+            }
+        }
     }
 
     private typealias BadgeFn = @convention(c) (UnsafePointer<CChar>?) -> UnsafePointer<CChar>?
     private typealias RuntimeInfoFn = @convention(c) (UnsafeMutablePointer<CChar>?, Int) -> Int32
-    private typealias DefaultProfileFn = @convention(c) (Int32) -> CStreamBufferProfile
-    private typealias FormatDemuxerOptsFn = @convention(c) (UnsafePointer<CStreamBufferProfile>?, UnsafeMutablePointer<CChar>?, Int) -> Int32
+    private typealias FormatDemuxerOptsFn = @convention(c) (UnsafeRawPointer?, UnsafeMutablePointer<CChar>?, Int) -> Int32
     private typealias ProbeJSONFn = @convention(c) (UnsafePointer<CChar>?, Int32, UnsafeMutablePointer<CChar>?, Int) -> Int32
     private typealias DecodeWindowFn = @convention(c) (UnsafePointer<CChar>?, Int64, UInt32, UnsafeMutablePointer<Int16>?, Int, UnsafeMutablePointer<Int>?) -> Int32
-    private typealias DefaultPCMConfigFn = @convention(c) (UInt32) -> CPCMExtractConfig
-    private typealias ExtractPCMChunkFn = @convention(c) (
-        UnsafePointer<CPCMExtractConfig>?,
+    private typealias ResampleF32Fn = @convention(c) (
         UnsafePointer<Float>?,
         Int,
         Int32,
@@ -167,12 +198,10 @@ public final class HanbamFFmpegBridge {
     private let handle: UnsafeMutableRawPointer?
     private let fnBadge: BadgeFn?
     private let fnRuntimeInfo: RuntimeInfoFn?
-    private let fnDefaultProfile: DefaultProfileFn?
     private let fnFormatDemuxerOpts: FormatDemuxerOptsFn?
     private let fnProbeJSON: ProbeJSONFn?
     private let fnDecodeWindow: DecodeWindowFn?
-    private let fnDefaultPCMConfig: DefaultPCMConfigFn?
-    private let fnExtractPCMChunk: ExtractPCMChunkFn?
+    private let fnResampleF32: ResampleF32Fn?
 
     public let loadedLibraryPath: String?
 
@@ -208,12 +237,10 @@ public final class HanbamFFmpegBridge {
         self.loadedLibraryPath = resolvedPath
         self.fnBadge = opened.flatMap { Self.bind($0, "hb_format_audio_badge") }
         self.fnRuntimeInfo = opened.flatMap { Self.bind($0, "hb_ffmpeg_runtime_info") }
-        self.fnDefaultProfile = opened.flatMap { Self.bind($0, "hb_default_network_stream_profile") }
         self.fnFormatDemuxerOpts = opened.flatMap { Self.bind($0, "hb_format_ffmpeg_demuxer_opts") }
         self.fnProbeJSON = opened.flatMap { Self.bind($0, "hb_probe_media_uri_json") }
         self.fnDecodeWindow = opened.flatMap { Self.bind($0, "hb_decode_media_pcm16k_window") }
-        self.fnDefaultPCMConfig = opened.flatMap { Self.bind($0, "hb_pcm_config_default_16k_mono") }
-        self.fnExtractPCMChunk = opened.flatMap { Self.bind($0, "hb_extract_pcm16k_mono_chunk") }
+        self.fnResampleF32 = opened.flatMap { Self.bind($0, "hb_resample_f32_to_s16le_16k_mono") }
     }
 
     private static func bind<T>(_ handle: UnsafeMutableRawPointer, _ name: String) -> T? {
@@ -264,12 +291,12 @@ public final class HanbamFFmpegBridge {
     }
 
     public func defaultDemuxerOptions(for kind: NetworkStreamProfileKind) -> String? {
-        guard let getProfile = fnDefaultProfile, let fmt = fnFormatDemuxerOpts else { return nil }
-        var profile = getProfile(kind.rawValue)
+        guard let fmt = fnFormatDemuxerOpts else { return nil }
+        var profile = CStreamBufferProfile.defaultProfile(for: kind)
         var buffer = [CChar](repeating: 0, count: 512)
         let status = buffer.withUnsafeMutableBufferPointer { ptr in
-            withUnsafePointer(to: &profile) { profilePtr in
-                fmt(profilePtr, ptr.baseAddress, ptr.count)
+            withUnsafeBytes(of: &profile) { profileBytes in
+                fmt(profileBytes.baseAddress, ptr.baseAddress, ptr.count)
             }
         }
         guard status == 0 else { return nil }
@@ -343,8 +370,7 @@ public final class HanbamFFmpegBridge {
         sampleRate: Int32,
         channels: Int32
     ) -> [Int16]? {
-        guard let makeCfg = fnDefaultPCMConfig,
-              let extract = fnExtractPCMChunk,
+        guard let resample = fnResampleF32,
               sampleRate > 0,
               channels > 0 else {
             return nil
@@ -352,14 +378,11 @@ public final class HanbamFFmpegBridge {
         let inFrames = interleavedSamples.count / Int(channels)
         guard inFrames > 0 else { return [] }
         let outCap = (inFrames * 16_000) / Int(sampleRate) + 16
-        var cfg = makeCfg(10_000)
         var outSamples = [Int16](repeating: 0, count: outCap)
         var written: Int = 0
         let status: Int32 = interleavedSamples.withUnsafeBufferPointer { inPtr in
             outSamples.withUnsafeMutableBufferPointer { outPtr in
-                withUnsafePointer(to: &cfg) { cfgPtr in
-                    extract(cfgPtr, inPtr.baseAddress, inFrames, sampleRate, channels, outPtr.baseAddress, outPtr.count, &written)
-                }
+                resample(inPtr.baseAddress, inFrames, sampleRate, channels, outPtr.baseAddress, outPtr.count, &written)
             }
         }
         guard status == 0 else { return nil }

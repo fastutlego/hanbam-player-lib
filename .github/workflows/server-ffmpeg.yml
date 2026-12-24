@@ -103,9 +103,15 @@ jobs:
         with: { name: "package-${{ matrix.target }}", path: package }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: samples, path: samples }
-      - run: |
-          cd package
-          if compgen -G '*.zip' >/dev/null; then unzip -q ./*.zip; else tar -xzf ./*.tar.gz; fi
+      - if: runner.os == 'Windows'
+        name: Prepare Windows
+        run: |
+          7z x -y -opackage package/*.zip
+          printf '%s\n' 'C:\Program Files\LLVM\bin' 'C:\Strawberry\c\bin' >> "$GITHUB_PATH"
+          # Desktop Windows includes Media Foundation; Windows Server has it as an optional feature.
+          powershell -NoProfile -Command "Install-WindowsFeature Server-Media-Foundation | Format-List Success,RestartNeeded,ExitCode"
+      - if: runner.os != 'Windows'
+        run: tar -xzf package/*.tar.gz -C package
       - run: server/verify.sh package/hanbam-server-ffmpeg-*-${{ matrix.target }} samples
 
   release:

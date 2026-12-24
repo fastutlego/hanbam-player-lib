@@ -35,17 +35,18 @@ pass "LGPL-only configuration"
 # 2. Only operating-system libraries may be needed at run time
 BINARIES=("${PKG}/ffmpeg${EXE}" "${PKG}/ffprobe${EXE}")
 [[ "${OS}" != linux ]] || BINARIES+=("${PKG}/lib/libopenh264.so.8")
-[[ "${OS}" == macos ]] || command -v objdump >/dev/null || fail "objdump is required"
+OBJDUMP="$(command -v objdump || command -v llvm-objdump || true)"
+[[ "${OS}" == macos || -n "${OBJDUMP}" ]] || fail "objdump or llvm-objdump is required"
 for bin in "${BINARIES[@]}"; do
   case "${OS}" in
     linux)
-      needed="$(objdump -p "${bin}" | awk '/NEEDED/{print $2}')"
+      needed="$("${OBJDUMP}" -p "${bin}" | awk '/NEEDED/{print $2}')"
       allowed='^(libc|libm|libdl|libpthread|librt|libmvec|ld-linux-(x86-64|aarch64))\.so\.[0-9]+$|^libopenh264\.so\.8$' ;;
     macos)
       needed="$(otool -L "${bin}" | awk 'NR>1{print $1}')"
       allowed='^/(System/Library/Frameworks|usr/lib)/' ;;
     windows)
-      needed="$(objdump -p "${bin}" | awk '/DLL Name/{print tolower($3)}')"
+      needed="$("${OBJDUMP}" -p "${bin}" | awk '/DLL Name/{print tolower($3)}')"
       allowed='^(kernel32|user32|gdi32|advapi32|ole32|oleaut32|shell32|shlwapi|psapi|bcrypt|msvcrt|ucrtbase|uuid|version|cfgmgr32|setupapi|strmiids|mfuuid|mfplat|d3d11|dxgi|dxva2|d3d9|avicap32|api-ms-win-[a-z0-9-]+)\.dll$' ;;
   esac
   [[ -n "${needed}" ]] || fail "${bin##*/}: could not read dependencies"
@@ -89,6 +90,7 @@ pass "Required components present, protocols limited to file and pipe"
 [[ -n "${SAMPLES}" ]] || { echo "[OK] ${PKG##*/} (no samples: operation tests skipped)"; exit 0; }
 
 # 5. The server's real operations
+export MSYS2_ARG_CONV_EXCL='*' # Git Bash: paths are converted by native() below, leave arguments alone
 TMP="$(mktemp -d)"; trap 'rm -rf "${TMP:?}"' EXIT
 native() { if [[ -n "${RUNNER:-}" ]]; then winepath -w "$1" 2>/dev/null; elif command -v cygpath >/dev/null; then cygpath -m "$1"; else echo "$1"; fi; }
 ff() { ${RUNNER:-} "${PKG}/ffmpeg${EXE}" -y -hide_banner -loglevel error -nostdin "$@" </dev/null; }

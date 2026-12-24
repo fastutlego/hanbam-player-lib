@@ -402,6 +402,76 @@ hb_status_t hb_ffmpeg_runtime_info(char *out_buf, size_t out_buf_size) {
     return HB_OK;
 }
 
+static int has_prefix_ci(const char *s, const char *prefix) {
+    if (s == NULL || prefix == NULL) {
+        return 0;
+    }
+    while (*prefix != '\0') {
+        if (*s == '\0' || tolower((unsigned char)*s) != tolower((unsigned char)*prefix)) {
+            return 0;
+        }
+        s++;
+        prefix++;
+    }
+    return 1;
+}
+
+static int contains_ci(const char *haystack, const char *needle) {
+    if (haystack == NULL || needle == NULL || *needle == '\0') {
+        return 0;
+    }
+    for (const char *h = haystack; *h != '\0'; h++) {
+        const char *a = h;
+        const char *b = needle;
+        while (*a != '\0' && *b != '\0' && tolower((unsigned char)*a) == tolower((unsigned char)*b)) {
+            a++;
+            b++;
+        }
+        if (*b == '\0') {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Enforces safe media URI schemes, prevents CRLF injection, and blocks inline credentials/tokens. */
+static int is_safe_media_uri(const char *uri) {
+    if (uri == NULL || uri[0] == '\0') {
+        return 0;
+    }
+    for (const unsigned char *p = (const unsigned char *)uri; *p != '\0'; p++) {
+        if (*p < 0x20U || *p == 0x7FU) {
+            return 0;
+        }
+    }
+    int is_http = has_prefix_ci(uri, "http://") || has_prefix_ci(uri, "https://");
+    int is_file = has_prefix_ci(uri, "file://");
+    int is_abs_path = (uri[0] == '/');
+    if (!is_http && !is_file && !is_abs_path) {
+        return 0;
+    }
+    const char *scheme_sep = strstr(uri, "://");
+    if (scheme_sep != NULL) {
+        const char *authority = scheme_sep + 3;
+        for (const char *p = authority; *p != '\0' && *p != '/' && *p != '?' && *p != '#'; p++) {
+            if (*p == '@') {
+                return 0;
+            }
+        }
+    }
+    const char *query = strchr(uri, '?');
+    if (query != NULL) {
+        if (contains_ci(query, "password=") ||
+            contains_ci(query, "access_token=") ||
+            contains_ci(query, "refresh_token=") ||
+            contains_ci(query, "client_secret=") ||
+            contains_ci(query, "token=")) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 hb_status_t hb_probe_media_uri(
     const char *media_uri,
     hb_network_profile_kind_t net_kind,
@@ -411,6 +481,9 @@ hb_status_t hb_probe_media_uri(
         return HB_ERR_INVALID_ARG;
     }
     memset(out_probe, 0, sizeof(*out_probe));
+    if (!is_safe_media_uri(media_uri)) {
+        return HB_ERR_INVALID_ARG;
+    }
 
 #ifdef HANBAM_WITH_FFMPEG
     hb_stream_buffer_profile_t profile = hb_default_network_stream_profile(net_kind);

@@ -60,14 +60,15 @@ public final class HanbamFFmpegBridge {
 
     private static func defaultLibrarySearchPaths() -> [String] {
         var paths: [String] = []
-        if let envPath = ProcessInfo.processInfo.environment["HANBAM_BRIDGE_LIB_PATH"], !envPath.isEmpty {
-            paths.append(envPath)
-        }
         if let fwDir = Bundle.main.privateFrameworksPath {
             paths.append("\(fwDir)/HanbamBridge.framework/HanbamBridge")
         }
         paths.append("@rpath/HanbamBridge.framework/HanbamBridge")
 
+        #if DEBUG && os(macOS)
+        if let envPath = ProcessInfo.processInfo.environment["HANBAM_BRIDGE_LIB_PATH"], !envPath.isEmpty {
+            paths.append(envPath)
+        }
         var dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         for _ in 0..<8 {
             let candidate = dir.appendingPathComponent("native/out/macos-arm64/libhanbam_bridge.dylib").path
@@ -77,6 +78,7 @@ public final class HanbamFFmpegBridge {
             }
             dir.deleteLastPathComponent()
         }
+        #endif
         return paths
     }
 

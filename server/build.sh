@@ -32,21 +32,37 @@ logged() { # log file, command...: quiet unless the command fails
   "$@" >"${file}" 2>&1 || { tail -40 "${file}" >&2; die "$1 failed, see ${file}"; }
 }
 
-fetch() { # check out the pinned commit of the named source into ${SRC}/<name>
-  local entry name url tag commit license dir
+sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
+
+fetch() { # put the pinned version of the named source into ${SRC}/<name>
+  local entry name url version pin license dir
   for entry in "${SERVER_SOURCES[@]}"; do
-    IFS='|' read -r name url tag commit license <<<"${entry}"
+    IFS='|' read -r name url version pin license <<<"${entry}"
     [[ "${name}" == "$1" ]] || continue
     dir="${SRC}/${name}"
-    if [[ "$(git -C "${dir}" rev-parse HEAD 2>/dev/null || true)" != "${commit}" ]]; then
-      log "Fetching ${name} ${tag}"
-      rm -rf "${SRC:?}/${name:?}"
+    [[ "$(cat "${dir}.pin" 2>/dev/null || true)" == "${pin}" && -d "${dir}" ]] && return 0
+    log "Fetching ${name} ${version}"
+    rm -rf "${SRC:?}/${name:?}"
+    if [[ "${pin}" == sha256:* ]]; then
+      curl -fsSL --retry 3 "${url}" -o "${dir}.archive"
+      [[ "sha256:$(sha256 "${dir}.archive")" == "${pin}" ]] || die "${name}: archive hash mismatch"
+      mkdir -p "${dir}"; tar -xf "${dir}.archive" -C "${dir}" --strip-components=1
+    else
       git init -q "${dir}"
-      git -C "${dir}" fetch -q --depth 1 "${url}" "${commit}"
+      git -C "${dir}" remote add origin "${url}"
+      if [[ "${name}" == amf ]]; then
+        # Only the MIT headers are used. The repository also carries large third-party
+        # binaries that must not end up in our source archive.
+        git -C "${dir}" sparse-checkout set --no-cone /LICENSE.txt /amf/public/include/
+        git -C "${dir}" fetch -q --depth 1 --filter=blob:none origin "${pin}"
+      else
+        git -C "${dir}" fetch -q --depth 1 origin "${pin}"
+      fi
       git -C "${dir}" checkout -q --detach FETCH_HEAD
       git -C "${dir}" submodule -q update --init --recursive --depth 1
+      [[ "$(git -C "${dir}" rev-parse HEAD)" == "${pin}" ]] || die "${name}: commit mismatch"
     fi
-    [[ "$(git -C "${dir}" rev-parse HEAD)" == "${commit}" ]] || die "${name}: commit mismatch"
+    echo "${pin}" > "${dir}.pin"
     return 0
   done
   die "Unknown source $1"
@@ -67,7 +83,7 @@ fi
 
 CC=gcc CXX=g++ AR=ar RANLIB=ranlib STRIP=strip HOST="" EXE="" ARCH_FLAG="" LDHARDEN=""
 MESON_CROSS=() CMAKE_CROSS=()
-HARDEN="-O2 -fPIC -fstack-protector-strong -D_FORTIFY_SOURCE=2 -ffile-prefix-map=${WORK}=/build"
+HARDEN="-fPIC -fstack-protector-strong -D_FORTIFY_SOURCE=2 -ffile-prefix-map=${WORK}=/build"
 case "${TARGET}" in
   linux-*)
     machine=x86_64; [[ "${TARGET}" == linux-arm64 ]] && machine=aarch64
@@ -86,24 +102,17 @@ case "${TARGET}" in
     CC=clang CXX=clang++ HOST="${machine}-apple-darwin"
     ;;
 esac
-CFLAGS_ALL="${HARDEN} ${ARCH_FLAG}"
+CFLAGS_ALL="${HARDEN} ${ARCH_FLAG}" # each build system adds its own -O level
 LDFLAGS_ALL="${LDHARDEN} ${ARCH_FLAG}"
 
 rm -rf "${WORK:?}/build-${TARGET:?}" "${WORK:?}/deps-${TARGET:?}"
 mkdir -p "${BUILD}" "${PREFIX}/lib/pkgconfig" "${PREFIX}/include"
 
-if [[ "${TARGET}" == linux-* ]]; then
-  # libdrm comes from the distro and is linked statically: expose just that one package.
-  sys_pc="$(pkg-config --variable=pcfiledir libdrm)"
-  sys_lib="$(pkg-config --variable=libdir libdrm)"
-  cp "${sys_lib}/libdrm.a" "${PREFIX}/lib/"
-  sed "s|^libdir=.*|libdir=${PREFIX}/lib|" "${sys_pc}/libdrm.pc" > "${PREFIX}/lib/pkgconfig/libdrm.pc"
-else
-  system=windows cpu=x86_64 cmake_system=Windows flags=""
+if [[ "${TARGET}" != linux-* ]]; then
+  system=windows cpu=x86_64 cmake_system=Windows
   if [[ "${TARGET}" == macos-* ]]; then
     system=darwin cmake_system=Darwin
     [[ "${TARGET}" == macos-arm64 ]] && cpu=aarch64
-    flags="$(printf "'%s'," ${ARCH_FLAG})"
     CMAKE_CROSS+=("-DCMAKE_OSX_ARCHITECTURES=${machine}" -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0)
   fi
   cat > "${BUILD}/cross.ini" <<INI
@@ -113,9 +122,6 @@ cpp = '${CXX}'
 ar = '${AR}'
 strip = '${STRIP}'
 pkg-config = 'pkg-config'
-[built-in options]
-c_args = [${flags%,}]
-c_link_args = [${flags%,}]
 [host_machine]
 system = '${system}'
 cpu_family = '${cpu}'
@@ -132,7 +138,8 @@ meson_dep() { # name, extra meson args...
   local name="$1"; shift
   log "Building ${name}"
   logged "${BUILD}/${name}-setup.log" meson setup "${BUILD}/${name}" "${SRC}/${name}" \
-    --prefix="${PREFIX}" --libdir=lib --buildtype=release ${MESON_CROSS[@]+"${MESON_CROSS[@]}"} "$@"
+    --prefix="${PREFIX}" --libdir=lib --buildtype=release \
+    "-Dc_args=${CFLAGS_ALL}" "-Dc_link_args=${LDFLAGS_ALL}" ${MESON_CROSS[@]+"${MESON_CROSS[@]}"} "$@"
   logged "${BUILD}/${name}.log" ninja -C "${BUILD}/${name}" -j "${JOBS}" install
 }
 cmake_dep() { # name, extra cmake args...
@@ -156,7 +163,7 @@ build_zlib() (
     make -f win32/Makefile.gcc PREFIX="${HOST}-" -j "${JOBS}" libz.a
     cp libz.a "${PREFIX}/lib/"; cp zlib.h zconf.h "${PREFIX}/include/"
   else
-    CC="${CC}" CFLAGS="${CFLAGS_ALL}" ./configure --static --prefix="${PREFIX}"
+    CC="${CC}" CFLAGS="-O2 ${CFLAGS_ALL}" ./configure --static --prefix="${PREFIX}"
     make -j "${JOBS}" libz.a; make install
   fi
 )
@@ -171,7 +178,7 @@ build_zimg() (
   cd "${BUILD}/zimg"
   ./autogen.sh
   ./configure ${HOST:+--host="${HOST}"} --prefix="${PREFIX}" --disable-shared --enable-static --with-pic \
-    CC="${CC}" CXX="${CXX}" CFLAGS="${CFLAGS_ALL}" CXXFLAGS="${CFLAGS_ALL}" LDFLAGS="${ARCH_FLAG}"
+    CC="${CC}" CXX="${CXX}" CFLAGS="-O2 ${CFLAGS_ALL}" CXXFLAGS="-O2 ${CFLAGS_ALL}" LDFLAGS="${ARCH_FLAG}"
   make -j "${JOBS}" install
 )
 logged "${BUILD}/zimg.log" build_zimg
@@ -184,24 +191,28 @@ if [[ "${TARGET}" != macos-* ]]; then
   FLAGS+=("${SERVER_NVIDIA_FLAGS[@]}")
 fi
 if [[ "${TARGET}" == linux-* ]]; then
+  fetch libdrm
+  meson_dep libdrm --default-library=static -Dintel=disabled -Dradeon=disabled -Damdgpu=disabled -Dnouveau=disabled \
+    -Dvmwgfx=disabled -Dcairo-tests=disabled -Dman-pages=disabled -Dvalgrind=disabled -Dtests=false -Dudev=false
   fetch libva
   # libva's meson file only offers shared libraries. Link it in instead, so the
   # executables also start on machines without libva.
   sed -i 's/= shared_library(/= library(/' "${SRC}/libva/va/meson.build"
   # Search the usual driver folders of the major distributions.
   multiarch="$(gcc -print-multiarch)"
-  meson_dep libva --default-library=static -Dwith_x11=no -Dwith_glx=no -Dwith_wayland=no \
+  meson_dep libva --default-library=static --sysconfdir=/etc -Dwith_x11=no -Dwith_glx=no -Dwith_wayland=no \
     -Ddriverdir="/usr/lib/${multiarch}/dri:/usr/lib64/dri-nonfree:/usr/lib64/dri:/usr/lib/dri:/run/opengl-driver/lib/dri"
   fetch openh264; log "Building openh264"
   cp -R "${SRC}/openh264" "${BUILD}/openh264"
   logged "${BUILD}/openh264.log" make -C "${BUILD}/openh264" -j "${JOBS}" PREFIX="${PREFIX}" \
-    CFLAGS_OPT="${HARDEN}" LDFLAGS="-static-libstdc++ ${LDHARDEN}" install-shared
+    CFLAGS_OPT="-O2 ${HARDEN}" LDFLAGS="-static-libstdc++ ${LDHARDEN}" install-shared
   FLAGS+=("${SERVER_LINUX_FLAGS[@]}")
   EXTRA_LIBS="-l:libstdc++.a -lm -ldl -lpthread"
 fi
 if [[ "${TARGET}" == linux-x64 || "${TARGET}" == windows-x64 ]]; then
   fetch libvpl
-  cmake_dep libvpl -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=OFF -DINSTALL_EXAMPLES=OFF
+  cmake_dep libvpl -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=OFF -DINSTALL_EXAMPLES=OFF \
+    -DMFX_MODULES_DIR=/usr/lib/x86_64-linux-gnu
   FLAGS+=("${SERVER_QSV_FLAGS[@]}")
 fi
 if [[ "${TARGET}" == windows-x64 ]]; then
@@ -231,11 +242,13 @@ fi
 grep -E 'WARNING|did not match|^License' configure.log || true
 grep -Eq '#define CONFIG_(GPL|NONFREE|VERSION3|GPLV3) 1' config.h && die "GPL/nonfree enabled"
 # FFmpeg prints its configure line, so keep the build machine's paths out of it.
-sed -i.bak "/^#define FFMPEG_CONFIGURATION/s#${WORK}#/build#g" config.h
+sed -i.bak -e "/^#define FFMPEG_CONFIGURATION/s#${PREFIX}#/deps#g" \
+  -e "/^#define FFMPEG_CONFIGURATION/s#${WORK}#/build#g" config.h
 make -j "${JOBS}" "ffmpeg${EXE}" "ffprobe${EXE}" >make.log 2>&1 \
   || { grep -E "error:|[Uu]ndefined|referenced from" make.log | head -30 >&2; tail -15 make.log >&2; die "FFmpeg build failed"; }
 
 # --- package ----------------------------------------------------------------
+REVISION="${HANBAM_SERVER_REVISION:-$(git -c safe.directory='*' -C "${SERVER_DIR}" rev-parse HEAD 2>/dev/null || echo develop)}"
 NAME="hanbam-server-ffmpeg-${SERVER_FFMPEG_VERSION}-${TARGET}"
 STAGE="${BUILD}/${NAME}"
 mkdir -p "${STAGE}/licenses"
@@ -244,7 +257,9 @@ if [[ "${TARGET}" == linux-* ]]; then
   mkdir -p "${STAGE}/lib"
   cp -L "${PREFIX}/lib/libopenh264.so.8" "${STAGE}/lib/"; strip "${STAGE}/lib/libopenh264.so.8"
   for bin in ffmpeg ffprobe; do patchelf --set-rpath '$ORIGIN/lib' "${STAGE}/${bin}"; done
-  cp /usr/share/doc/libdrm-dev/copyright "${STAGE}/licenses/libdrm.txt"
+elif [[ "${TARGET}" == windows-x64 ]]; then
+  # The mingw-w64 C runtime is linked in; its notices must travel with the executables.
+  cp /usr/share/doc/mingw-w64-common/copyright "${STAGE}/licenses/mingw-w64-runtime.txt"
 elif [[ "${TARGET}" == macos-* ]]; then
   # Ad-hoc signature only. The server app re-signs these with its Developer ID when packaging.
   for bin in ffmpeg ffprobe; do codesign --force --sign - "${STAGE}/${bin}"; done
@@ -253,19 +268,30 @@ fi
 {
   echo "Hanbam media server FFmpeg executables: ${TARGET}"
   echo "License: LGPL-2.1-or-later (no GPL or nonfree component)"
-  echo "Source and build scripts: https://github.com/fastutlego/hanbam-player-lib/tree/develop/server"
+  echo "Build scripts and pinned sources: https://github.com/fastutlego/hanbam-player-lib/tree/${REVISION}/server"
+  echo "Complete source archive: hanbam-server-ffmpeg-${SERVER_FFMPEG_VERSION}-source.tar.xz in the same release"
+  echo "This software is based in part on the work of the Independent JPEG Group."
   echo; echo "Components compiled in:"
 } > "${STAGE}/BUILD_INFO.txt"
 for entry in "${SERVER_SOURCES[@]}"; do
-  IFS='|' read -r name url tag commit license <<<"${entry}"
+  IFS='|' read -r name url version pin license <<<"${entry}"
   case "${name}:${TARGET}" in
-    openh264:linux-*|libva:linux-*|win-iconv:windows-*|amf:windows-*) ;;
+    openh264:linux-*|libva:linux-*|libdrm:linux-*|win-iconv:windows-*|amf:windows-*) ;;
     libvpl:linux-x64|libvpl:windows-*|nv-codec-headers:linux-*|nv-codec-headers:windows-*) ;;
-    openh264:*|libva:*|win-iconv:*|amf:*|libvpl:*|nv-codec-headers:*) continue ;;
+    openh264:*|libva:*|libdrm:*|win-iconv:*|amf:*|libvpl:*|nv-codec-headers:*) continue ;;
   esac
-  echo "  ${name} ${tag} (${commit}) ${license}" >> "${STAGE}/BUILD_INFO.txt"
+  echo "  ${name} ${version} (${pin}) ${license}" >> "${STAGE}/BUILD_INFO.txt"
   case "${name}" in
-    ffmpeg) cp "${SRC}/ffmpeg/COPYING.LGPLv2.1" "${STAGE}/licenses/ffmpeg.txt" ;;
+    ffmpeg)
+      cp "${SRC}/ffmpeg/COPYING.LGPLv2.1" "${STAGE}/licenses/ffmpeg.txt"
+      {
+        echo "This software is based in part on the work of the Independent JPEG Group."
+        echo "FFmpeg's jfdctfst.c, jfdctint_template.c and jrevdct.c derive from libjpeg and were"
+        echo "adapted by the FFmpeg project (naming, types, bit depth templates, extra transform sizes)."
+        echo "The exact files are in the source archive under ffmpeg/libavcodec/."
+        echo; cat "${SRC}/ffmpeg/LICENSE.md"
+      } > "${STAGE}/licenses/ffmpeg-notices.txt" ;;
+    libdrm) awk '{print} /\*\// && ++n == 2 {exit}' "${SRC}/libdrm/xf86drm.c" > "${STAGE}/licenses/libdrm.txt" ;;
     nv-codec-headers) sed -n '1,/\*\//p' "${SRC}/${name}/include/ffnvcodec/nvEncodeAPI.h" > "${STAGE}/licenses/${name}.txt" ;;
     win-iconv) echo "win-iconv is placed in the public domain by its author." > "${STAGE}/licenses/${name}.txt" ;;
     *)

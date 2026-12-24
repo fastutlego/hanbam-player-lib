@@ -46,7 +46,8 @@ jobs:
         with: { persist-credentials: false }
       - name: Build in ${{ matrix.container }}
         run: |
-          docker run --rm -v "$PWD:/repo:ro" -v "$HANBAM_SERVER_OUT:/out" -e HANBAM_SERVER_OUT=/out "${{ matrix.container }}" \
+          docker run --rm -v "$PWD:/repo:ro" -v "$HANBAM_SERVER_OUT:/out" -e HANBAM_SERVER_OUT=/out \
+            -e "HANBAM_SERVER_REVISION=$GITHUB_SHA" "${{ matrix.container }}" \
             bash -c '/repo/server/install_deps.sh ${{ matrix.target }} >/dev/null && /repo/server/build.sh ${{ matrix.target }}'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -56,20 +57,22 @@ jobs:
             out/*.zip
           if-no-files-found: error
 
+  # Both Mac architectures in one job: macOS runners are scarce.
   macos:
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [macos-arm64, macos-x64]
     runs-on: macos-15
-    timeout-minutes: 60
+    timeout-minutes: 90
+    env:
+      HANBAM_SERVER_REVISION: ${{ github.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - run: server/install_deps.sh
-      - run: server/build.sh ${{ matrix.target }}
+      - run: server/build.sh macos-arm64
+      - run: server/build.sh macos-x64
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: "package-${{ matrix.target }}", path: out/*.tar.gz, if-no-files-found: error }
+        with: { name: package-macos-arm64, path: out/*-macos-arm64.tar.gz, if-no-files-found: error }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: package-macos-x64, path: out/*-macos-x64.tar.gz, if-no-files-found: error }
 
   # Every package is unpacked and exercised on the operating system it is made for.
   test:
@@ -109,7 +112,12 @@ jobs:
       attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - name: Check that the tag matches the pinned version and is on develop
+        run: |
+          source server/versions.env
+          [[ "$GITHUB_REF_NAME" =~ ^server-v${SERVER_FFMPEG_VERSION//./\\.}-[0-9]+$ ]] || { echo "Tag does not match $SERVER_FFMPEG_VERSION"; exit 1; }
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/develop || { echo "Tagged commit is not on develop"; exit 1; }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { pattern: package-*, path: out, merge-multiple: true }
       # LGPL: the exact corresponding source is published next to the executables.

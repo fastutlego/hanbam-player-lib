@@ -8,7 +8,7 @@ fi
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends ca-certificates git build-essential cmake meson ninja-build nasm \
-  autoconf automake libtool pkg-config patchelf python3 rsync xz-utils zip file libdrm-dev
+  autoconf automake libtool pkg-config patchelf python3 rsync xz-utils zip curl
 if [[ "${1:-}" == windows-x64 ]]; then
   apt-get install -y -qq --no-install-recommends gcc-mingw-w64-x86-64-win32 g++-mingw-w64-x86-64-win32
 fi

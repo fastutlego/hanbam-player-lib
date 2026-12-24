@@ -22,7 +22,7 @@ server/make_samples.sh samples         # test clips, needs any full ffmpeg on PA
 server/verify.sh server/out/hanbam-server-ffmpeg-8.1.4-linux-x64 samples
 ```
 
-`.github/workflows/server-ffmpeg.yml` does this for every target and runs the result on the matching OS.
+`.github/workflows/server-ffmpeg.yml` does this for every target and runs the result on the matching OS (Intel Mac builds through Rosetta).
 
 ## Use from the server
 

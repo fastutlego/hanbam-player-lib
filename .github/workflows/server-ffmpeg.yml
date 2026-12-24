@@ -57,9 +57,11 @@ jobs:
             out/*.zip
           if-no-files-found: error
 
-  # Both Mac architectures in one job: macOS runners are scarce.
+  # Both Mac architectures are built and tested in one job, because macOS runners
+  # are scarce. The Intel executables are run through Rosetta.
   macos:
-    runs-on: macos-15
+    needs: samples
+    runs-on: macos-26
     timeout-minutes: 90
     env:
       HANBAM_SERVER_REVISION: ${{ github.sha }}
@@ -69,14 +71,20 @@ jobs:
       - run: server/install_deps.sh
       - run: server/build.sh macos-arm64
       - run: server/build.sh macos-x64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: samples, path: samples }
+      - run: server/verify.sh out/hanbam-server-ffmpeg-*-macos-arm64 samples
+      - run: |
+          arch -x86_64 /usr/bin/true 2>/dev/null || sudo softwareupdate --install-rosetta --agree-to-license
+          server/verify.sh out/hanbam-server-ffmpeg-*-macos-x64 samples
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: package-macos-arm64, path: out/*-macos-arm64.tar.gz, if-no-files-found: error }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: package-macos-x64, path: out/*-macos-x64.tar.gz, if-no-files-found: error }
 
-  # Every package is unpacked and exercised on the operating system it is made for.
+  # Linux and Windows packages are unpacked and exercised on their own operating system.
   test:
-    needs: [samples, linux-windows, macos]
+    needs: [samples, linux-windows]
     strategy:
       fail-fast: false
       matrix:
@@ -84,8 +92,6 @@ jobs:
           - { target: linux-x64, runner: ubuntu-22.04 }
           - { target: linux-arm64, runner: ubuntu-22.04-arm }
           - { target: windows-x64, runner: windows-2025 }
-          - { target: macos-arm64, runner: macos-15 }
-          - { target: macos-x64, runner: macos-15-intel }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     defaults:
@@ -104,7 +110,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/server-v')
-    needs: test
+    needs: [test, macos]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

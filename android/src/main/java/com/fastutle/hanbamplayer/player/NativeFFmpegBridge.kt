@@ -32,6 +32,13 @@ object NativeFFmpegBridge {
             return true
         }
 
+        // Never fall back to relative working-directory paths on Android runtime devices (CWE-426).
+        val vmName = System.getProperty("java.vm.name").orEmpty()
+        val vendor = System.getProperty("java.vendor").orEmpty()
+        if (vmName.contains("Dalvik", ignoreCase = true) || vendor.contains("Android", ignoreCase = true)) {
+            return false
+        }
+
         // Host JVM fallback (macOS/Linux JUnit) loading dynamically linked FFmpeg + bridge dylibs
         val hostDir = findHostNativeDir() ?: return false
         val ext = if (System.getProperty("os.name").orEmpty().lowercase().contains("mac")) "dylib" else "so"

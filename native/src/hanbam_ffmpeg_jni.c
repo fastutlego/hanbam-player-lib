@@ -14,6 +14,9 @@ Java_com_fastutle_hanbamplayer_player_NativeFFmpegBridge_nativeFormatAudioBadge(
         return (*env)->NewStringUTF(env, "UNKNOWN");
     }
     const char *raw = (*env)->GetStringUTFChars(env, codec_name, NULL);
+    if (raw == NULL) {
+        return NULL;
+    }
     const char *badge = hb_format_audio_badge(raw);
     (*env)->ReleaseStringUTFChars(env, codec_name, raw);
     return (*env)->NewStringUTF(env, badge);

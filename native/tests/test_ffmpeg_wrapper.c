@@ -40,6 +40,13 @@ int main(void) {
     assert(hb_ffmpeg_runtime_info(runtime, sizeof(runtime)) == HB_OK);
     assert(strstr(runtime, "lgpl=v2.1") != NULL);
 
-    printf("All hanbam-player-lib C11 FFmpeg wrapper tests passed.\n");
+    /* Security checks: reject CRLF injection, unsafe protocols, inline credentials, and query tokens. */
+    hb_stream_probe_t probe;
+    assert(hb_probe_media_uri("https://example.com/v.mp4\r\nX-Injected: 1", HB_NET_WAN_WEBDAV, &probe) == HB_ERR_INVALID_ARG);
+    assert(hb_probe_media_uri("tcp://127.0.0.1:9000", HB_NET_WAN_WEBDAV, &probe) == HB_ERR_INVALID_ARG);
+    assert(hb_probe_media_uri("https://alice:secret@example.com/v.mp4", HB_NET_WAN_WEBDAV, &probe) == HB_ERR_INVALID_ARG);
+    assert(hb_probe_media_uri("https://example.com/v.mp4?access_token=abc", HB_NET_WAN_WEBDAV, &probe) == HB_ERR_INVALID_ARG);
+
+    printf("All hanbam-player-lib C11 FFmpeg wrapper & security tests passed.\n");
     return 0;
 }

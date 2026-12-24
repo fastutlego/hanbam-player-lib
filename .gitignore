@@ -1,12 +1,39 @@
+# Secrets, Credentials, and Environment Files (NEVER commit)
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.mobileprovision
+*.keystore
+*.jks
+*credentials*.json
+*secret*
+google-services.json
+GoogleService-Info.plist
+
+# macOS / Xcode / SwiftPM
+.DS_Store
+DerivedData/
+xcuserdata/
+*.xcodeproj/
+*.xcworkspace/
+.build/
+.swiftpm/
+
+# Android / Gradle
+.gradle/
+local.properties
 build/
+
+# Native / FFmpeg Build & Release Artifacts
 out/
 dist/
-.build/
+*.o
+*.a
+*.so
+*.dylib
+*.xcframework
 *.tar.gz
 *.tar.xz
 *.zip
-*.so
-*.dylib
-*.a
-*.xcframework
-.DS_Store

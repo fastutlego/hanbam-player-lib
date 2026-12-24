@@ -215,7 +215,7 @@ if [[ "${TARGET}" == windows-x64 ]]; then
 fi
 if [[ "${TARGET}" == macos-* ]]; then
   FLAGS+=("${SERVER_MACOS_FLAGS[@]}" --enable-cross-compile --cc=clang "--arch=${machine}" --target-os=darwin)
-  EXTRA_LIBS="-lc++"
+  EXTRA_LIBS="-liconv -lc++"
 fi
 
 # --- FFmpeg -----------------------------------------------------------------
@@ -233,7 +233,7 @@ grep -Eq '#define CONFIG_(GPL|NONFREE|VERSION3|GPLV3) 1' config.h && die "GPL/no
 # FFmpeg prints its configure line, so keep the build machine's paths out of it.
 sed -i.bak "/^#define FFMPEG_CONFIGURATION/s#${WORK}#/build#g" config.h
 make -j "${JOBS}" "ffmpeg${EXE}" "ffprobe${EXE}" >make.log 2>&1 \
-  || { grep -E 'error|undefined' make.log | head -30 >&2; tail -15 make.log >&2; die "FFmpeg build failed"; }
+  || { grep -E "error:|[Uu]ndefined|referenced from" make.log | head -30 >&2; tail -15 make.log >&2; die "FFmpeg build failed"; }
 
 # --- package ----------------------------------------------------------------
 NAME="hanbam-server-ffmpeg-${SERVER_FFMPEG_VERSION}-${TARGET}"

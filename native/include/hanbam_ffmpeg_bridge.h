@@ -191,6 +191,37 @@ hb_status_t hb_probe_media_uri(
     hb_stream_probe_t *out_probe
 );
 
+/**
+ * Probes a media URI and serializes hb_stream_probe_t plus its technical audio
+ * badge into a compact JSON object suitable for cross-platform Swift/Kotlin bridges.
+ */
+hb_status_t hb_probe_media_uri_json(
+    const char *media_uri,
+    hb_network_profile_kind_t net_kind,
+    char *out_json_buf,
+    size_t out_json_buf_size
+);
+
+/**
+ * Demuxes, decodes (royalty-free LGPL codecs only), and resamples an audio window
+ * [start_ms, start_ms + duration_ms) from media_uri into 16 kHz mono S16LE PCM
+ * using dynamically linked libavformat, libavcodec, and libswresample.
+ *
+ * Returns:
+ *   HB_OK                    on success (*out_written_samples set)
+ *   HB_EOF                   when start_ms is at or past end of stream
+ *   HB_ERR_UNSUPPORTED_CODEC when audio codec requires OS hardware decoding
+ *   HB_ERR_INVALID_ARG / HB_ERR_BUFFER_TOO_SMALL / HB_ERR_MEMORY_LIMIT / HB_ERR_IO
+ */
+hb_status_t hb_decode_media_pcm16k_window(
+    const char *media_uri,
+    int64_t start_ms,
+    uint32_t duration_ms,
+    int16_t *out_s16le,
+    size_t out_capacity_samples,
+    size_t *out_written_samples
+);
+
 #ifdef __cplusplus
 }
 #endif

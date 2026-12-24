@@ -98,6 +98,7 @@ probe() { run ffprobe -v error -of csv=p=0 "$@"; }
 in_() { native "${SAMPLES}/$1"; }
 out_() { native "${TMP}/$1"; }
 
+# HWACCEL=none tests software decoding only, for machines whose video decoder does not work.
 for f in "${SAMPLES}"/*.{mp4,mkv,webm,avi,ts,wmv}; do
   name="$(basename "${f}")"; src="$(in_ "${name}")"
   [[ -n "$(probe -show_entries stream=codec_name "${src}")" ]] || fail "probe ${name}"
@@ -105,7 +106,7 @@ for f in "${SAMPLES}"/*.{mp4,mkv,webm,avi,ts,wmv}; do
   [[ "${name}" != hdr10* ]] || filter="zscale=t=linear:npl=100,tonemap=hable,zscale=p=bt709:t=bt709:m=bt709:r=tv,${filter}"
   mkdir -p "${TMP}/${name}"
   hls="$(native "${TMP}/${name}")"
-  ff -protocol_whitelist file,pipe -hwaccel auto -i "file:${src}" -map 0:v:0 -map 0:a:0 -vf "${filter}" \
+  ff -protocol_whitelist file,pipe -hwaccel "${HWACCEL:-auto}" -i "file:${src}" -map 0:v:0 -map 0:a:0 -vf "${filter}" \
     -c:v "${SOFT[@]}" -b:v 1M -maxrate 2M -bufsize 2M -g 1000 -force_key_frames "expr:gte(t,n_forced*2)" \
     -c:a aac -b:a 192k -ac 2 -ar 48000 -f hls -hls_time 2 -hls_list_size 0 -hls_playlist_type vod \
     -hls_flags temp_file+independent_segments -hls_segment_type fmp4 -hls_fmp4_init_filename init.mp4 \

@@ -76,7 +76,8 @@ jobs:
       - run: server/verify.sh out/hanbam-server-ffmpeg-*-macos-arm64 samples
       - run: |
           arch -x86_64 /usr/bin/true 2>/dev/null || sudo softwareupdate --install-rosetta --agree-to-license
-          server/verify.sh out/hanbam-server-ffmpeg-*-macos-x64 samples
+          # VideoToolbox decoding fails under Rosetta on the hosted virtual machine, so decode in software here.
+          HWACCEL=none server/verify.sh out/hanbam-server-ffmpeg-*-macos-x64 samples
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: package-macos-arm64, path: out/*-macos-arm64.tar.gz, if-no-files-found: error }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

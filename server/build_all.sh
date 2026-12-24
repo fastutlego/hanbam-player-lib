@@ -22,6 +22,8 @@ in_container() { # platform, image, script
 
 for target in "$@"; do
   package="hanbam-server-ffmpeg-${SERVER_FFMPEG_VERSION}-${target}"
+  archive="${package}.tar.gz"; [[ "${target}" != windows-* ]] || archive="${package}.zip"
+  rm -f "${OUT:?}/${archive}" "${OUT:?}/${archive}.verified"
   build="/repo/server/install_deps.sh ${target} >/dev/null && /repo/server/build.sh ${target}"
   verify="/repo/server/verify.sh /out/${package}"
   case "${target}" in
@@ -39,5 +41,7 @@ for target in "$@"; do
       echo "[NOTE] Run server/verify.sh with server/samples on a real Windows PC (Git Bash) before release." ;;
     *) echo "Unknown target ${target}" >&2; exit 1 ;;
   esac
+  # release.sh publishes only archives that carry this mark of a passed test.
+  (cd "${OUT}" && shasum -a 256 "${archive}" > "${archive}.verified")
 done
 echo "[OK] $*"

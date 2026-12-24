@@ -40,3 +40,5 @@ dist/
 
 # Media server FFmpeg build output
 server/out/
+# Exception: upstream sources and test clips that a server build needs
+!server/third_party/*.tar.xz

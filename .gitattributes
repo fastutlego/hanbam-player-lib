@@ -1,3 +1,6 @@
 # Shell scripts must keep LF line endings when checked out on Windows.
 server/*.sh text eol=lf
 server/*.env text eol=lf
+server/third_party/SHA256SUMS text eol=lf
+*.tar.xz binary
+server/samples/* binary

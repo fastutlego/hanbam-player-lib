@@ -15,14 +15,31 @@ Linux needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36). macOS need
 
 ## Build
 
+Everything is built locally, not on GitHub. All inputs are in this directory: upstream sources in
+`third_party/` (checked against `SHA256SUMS` before use), test clips in `samples/`, and the scripts.
+Only the compilers and build tools come from the package manager (`install_deps.sh`).
+
+All targets on one Apple silicon Mac:
+
 ```bash
-server/install_deps.sh [windows-x64]   # Ubuntu as root, or macOS with Homebrew
-server/build.sh linux-x64              # or linux-arm64, windows-x64, macos-arm64, macos-x64
-server/make_samples.sh samples         # test clips, needs any full ffmpeg on PATH
-server/verify.sh server/out/hanbam-server-ffmpeg-8.1.4-linux-x64 samples
+server/install_deps.sh        # Homebrew build tools; Xcode command line tools must be installed
+brew install colima docker    # or any other Docker that can run linux/amd64 containers
+colima start hanbam-build --activate=false --vm-type vz --vz-rosetta --cpu 12 --memory 16
+export DOCKER_HOST="unix://$HOME/.colima/hanbam-build/docker.sock"
+server/build_all.sh           # or only some: server/build_all.sh macos-arm64 linux-x64
 ```
 
-`.github/workflows/server-ffmpeg.yml` does this for every target and runs the result on the matching OS (Intel Mac builds through Rosetta).
+One target on a matching machine (Linux and Windows targets need Ubuntu):
+
+```bash
+server/install_deps.sh [windows-x64]
+server/build.sh linux-x64
+server/verify.sh server/out/hanbam-server-ffmpeg-8.1.4-linux-x64 server/samples
+```
+
+`build_all.sh` tests the Intel Mac build through Rosetta. It checks the Windows build with Wine, which has no
+Media Foundation encoder, so before a release run `verify.sh` with the samples on a real Windows PC (Git Bash).
+`make_samples.sh` shows how the test clips were made.
 
 ## Use from the server
 
@@ -32,13 +49,15 @@ app must sign both executables with its own Developer ID before notarization.
 
 ## Release
 
-Push a tag `server-v<FFmpeg version>-<build number>`, for example `server-v8.1.4-1`. When all tests pass,
-the workflow publishes the packages, the complete corresponding source, `SHA256SUMS.txt` and build provenance.
+On a clean checkout of `develop`, run `server/build_all.sh` and then `server/release.sh <build number>` with a
+signed-in GitHub CLI. It checks that every package was built from that commit, then creates the tag
+`server-v<FFmpeg version>-<build number>` and publishes the packages, the complete corresponding source and `SHA256SUMS.txt`.
 
-The tag must match the version in `versions.env` and point to a commit on `develop`.
+To update FFmpeg or a library, change `versions.env` and run `server/update_sources.sh <name>` on Linux; it
+downloads by commit or hash and rewrites `third_party/`. The server opens files from unknown origins, so follow
+FFmpeg's security releases promptly.
 
-To update FFmpeg, change the version and commit in `versions.env`. The server opens files from
-unknown origins, so follow FFmpeg's security releases promptly.
+Never commit signing certificates, keys, account names or other personal data: this repository is public.
 
 ## License and patents
 

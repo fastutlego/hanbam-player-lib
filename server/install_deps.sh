@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs build tools. Ubuntu: run as root (used inside the CI container). macOS: Homebrew.
+# Installs build tools. Ubuntu: run as root (used inside the containers of build_all.sh). macOS: Homebrew.
 set -euo pipefail
 if [[ "$(uname -s)" == Darwin ]]; then
   brew install nasm meson ninja autoconf automake libtool pkg-config

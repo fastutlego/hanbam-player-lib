@@ -5,7 +5,8 @@
 #   server/build.sh sources          (corresponding-source archive only)
 #
 # Linux and Windows targets build on Ubuntu (see server/install_deps.sh);
-# macOS targets build on an Apple silicon Mac. Output goes to
+# macOS targets build on an Apple silicon Mac. server/build_all.sh runs every target
+# on one Mac. All sources come from server/third_party; nothing is downloaded. Output goes to
 # ${HANBAM_SERVER_OUT:-server/out}, scratch files to ${HANBAM_SERVER_WORK}.
 set -euo pipefail
 
@@ -34,49 +35,31 @@ logged() { # log file, command...: quiet unless the command fails
 
 sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
 
-fetch() { # put the pinned version of the named source into ${SRC}/<name>
-  local entry name url version pin license dir
-  for entry in "${SERVER_SOURCES[@]}"; do
-    IFS='|' read -r name url version pin license <<<"${entry}"
-    [[ "${name}" == "$1" ]] || continue
-    dir="${SRC}/${name}"
-    [[ "$(cat "${dir}.pin" 2>/dev/null || true)" == "${pin}" && -d "${dir}" ]] && return 0
-    log "Fetching ${name} ${version}"
-    rm -rf "${SRC:?}/${name:?}"
-    if [[ "${pin}" == sha256:* ]]; then
-      curl -fsSL --retry 3 "${url}" -o "${dir}.archive"
-      [[ "sha256:$(sha256 "${dir}.archive")" == "${pin}" ]] || die "${name}: archive hash mismatch"
-      mkdir -p "${dir}"; tar -xf "${dir}.archive" -C "${dir}" --strip-components=1
-    else
-      git init -q "${dir}"
-      git -C "${dir}" remote add origin "${url}"
-      if [[ "${name}" == amf ]]; then
-        # Only the MIT headers are used. The repository also carries large third-party
-        # binaries that must not end up in our source archive.
-        git -C "${dir}" sparse-checkout set --no-cone /LICENSE.txt /amf/public/include/
-        git -C "${dir}" fetch -q --depth 1 --filter=blob:none origin "${pin}"
-      else
-        git -C "${dir}" fetch -q --depth 1 origin "${pin}"
-      fi
-      git -C "${dir}" checkout -q --detach FETCH_HEAD
-      git -C "${dir}" submodule -q update --init --recursive --depth 1
-      [[ "$(git -C "${dir}" rev-parse HEAD)" == "${pin}" ]] || die "${name}: commit mismatch"
-    fi
-    echo "${pin}" > "${dir}.pin"
-    return 0
-  done
-  die "Unknown source $1"
+fetch() { # unpack the committed archive of the named source into ${SRC}/<name>
+  local archive="${SERVER_DIR}/third_party/$1.tar.xz" expected
+  expected="$(awk -v f="$1.tar.xz" '$2 == f {print $1}' "${SERVER_DIR}/third_party/SHA256SUMS")"
+  [[ -n "${expected}" ]] || die "Unknown source $1"
+  [[ "$(cat "${SRC}/$1.sha256" 2>/dev/null || true)" == "${expected}" && -d "${SRC}/$1" ]] && return 0
+  [[ "$(sha256 "${archive}")" == "${expected}" ]] || die "$1: archive hash mismatch"
+  log "Unpacking $1"
+  rm -rf "${SRC:?}/${1:?}"
+  tar -xf "${archive}" -C "${SRC}"
+  echo "${expected}" > "${SRC}/$1.sha256"
+}
+
+pack() { # archive.tar.<gz|xz>, parent directory, name: without the builder's user name or file attributes
+  local owner=(--owner=0 --group=0 --numeric-owner)
+  [[ "$(tar --version)" != *bsdtar* ]] || owner=(--uid 0 --gid 0 --uname "" --gname "" --no-xattrs --no-mac-metadata)
+  tar -C "$2" "${owner[@]}" -caf "$1" "$3"
 }
 
 if [[ "${TARGET}" == "sources" ]]; then
+  # This directory holds every source archive, so the corresponding source is the directory itself.
   bundle="hanbam-server-ffmpeg-${SERVER_FFMPEG_VERSION}-source"
-  rm -rf "${WORK:?}/${bundle:?}"; mkdir -p "${WORK}/${bundle}/server"
-  for entry in "${SERVER_SOURCES[@]}"; do
-    fetch "${entry%%|*}"
-    rsync -a --exclude=.git "${SRC}/${entry%%|*}" "${WORK}/${bundle}/"
-  done
-  cp "${SERVER_DIR}"/*.sh "${SERVER_DIR}"/versions.env "${SERVER_DIR}"/README.md "${WORK}/${bundle}/server/"
-  tar -C "${WORK}" -cJf "${OUT}/${bundle}.tar.xz" "${bundle}"
+  rm -rf "${WORK:?}/${bundle:?}"; mkdir -p "${WORK}/${bundle}"
+  git -C "${SERVER_DIR}" archive --prefix=server/ HEAD . | tar -xf - -C "${WORK}/${bundle}"
+  cp "${SERVER_DIR}/../LICENSE" "${WORK}/${bundle}/"
+  pack "${OUT}/${bundle}.tar.xz" "${WORK}" "${bundle}"
   echo "[OK] ${OUT}/${bundle}.tar.xz"
   exit 0
 fi
@@ -233,6 +216,8 @@ fi
 log "Building FFmpeg ${SERVER_FFMPEG_VERSION} for ${TARGET}"
 mkdir -p "${BUILD}/ffmpeg"; cd "${BUILD}/ffmpeg"
 LDEXE=""; [[ "${TARGET}" == linux-* ]] && LDEXE="-pie"
+# FFmpeg's version script would otherwise ask git, which knows nothing about unpacked sources.
+IFS='|' read -r _ _ _ ffmpeg_commit _ <<<"${SERVER_SOURCES[0]}"
 if ! "${SRC}/ffmpeg/configure" --prefix=/ffmpeg --extra-version=hanbam-server \
   --pkg-config=pkg-config --pkg-config-flags=--static \
   --extra-cflags="-I${PREFIX}/include ${CFLAGS_ALL}" --extra-ldflags="-L${PREFIX}/lib ${LDFLAGS_ALL}" \
@@ -244,7 +229,7 @@ grep -Eq '#define CONFIG_(GPL|NONFREE|VERSION3|GPLV3) 1' config.h && die "GPL/no
 # FFmpeg prints its configure line, so keep the build machine's paths out of it.
 sed -i.bak -e "/^#define FFMPEG_CONFIGURATION/s#${PREFIX}#/deps#g" \
   -e "/^#define FFMPEG_CONFIGURATION/s#${WORK}#/build#g" config.h
-make -j "${JOBS}" "ffmpeg${EXE}" "ffprobe${EXE}" >make.log 2>&1 \
+make -j "${JOBS}" "REVISION=${SERVER_FFMPEG_VERSION}-${ffmpeg_commit:0:7}" "ffmpeg${EXE}" "ffprobe${EXE}" >make.log 2>&1 \
   || { grep -E "error:|[Uu]ndefined|referenced from" make.log | head -30 >&2; tail -15 make.log >&2; die "FFmpeg build failed"; }
 
 # --- package ----------------------------------------------------------------
@@ -268,7 +253,7 @@ fi
 {
   echo "Hanbam media server FFmpeg executables: ${TARGET}"
   echo "License: LGPL-2.1-or-later (no GPL or nonfree component)"
-  echo "Build scripts and pinned sources: https://github.com/fastutlego/hanbam-player-lib/tree/${REVISION}/server"
+  echo "Build scripts and all sources: https://github.com/fastutlego/hanbam-player-lib/tree/${REVISION}/server"
   echo "Complete source archive: hanbam-server-ffmpeg-${SERVER_FFMPEG_VERSION}-source.tar.xz in the same release"
   echo "This software is based in part on the work of the Independent JPEG Group."
   echo; echo "Components compiled in:"
@@ -308,8 +293,8 @@ done
 rm -rf "${OUT:?}/${NAME:?}"
 cp -R "${STAGE}" "${OUT}/${NAME}"
 if [[ "${TARGET}" == windows-x64 ]]; then
-  archive="${NAME}.zip"; rm -f "${OUT:?}/${archive:?}"; (cd "${BUILD}" && zip -qr "${OUT}/${archive}" "${NAME}")
+  archive="${NAME}.zip"; rm -f "${OUT:?}/${archive:?}"; (cd "${BUILD}" && zip -qrX "${OUT}/${archive}" "${NAME}")
 else
-  archive="${NAME}.tar.gz"; tar -C "${BUILD}" -czf "${OUT}/${archive}" "${NAME}"
+  archive="${NAME}.tar.gz"; pack "${OUT}/${archive}" "${BUILD}" "${NAME}"
 fi
 echo "[OK] ${OUT}/${archive}"

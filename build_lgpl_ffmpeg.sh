@@ -8,6 +8,14 @@ set -euo pipefail
 # Uses bare toolchain names on PATH, fixed --prefix=/lgpl-out with DESTDIR staging,
 # and -ffile-prefix-map so no developer host paths enter compiled binaries.
 
+BRIDGE_ONLY=0
+for arg in "$@"; do
+  case "${arg}" in
+    --bridge-only) BRIDGE_ONLY=1 ;;
+    *) echo "Unknown argument: ${arg}" >&2; exit 1 ;;
+  esac
+done
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/FFMPEG_UPSTREAM.env"
 source "${SCRIPT_DIR}/configure_flags.sh"
@@ -74,31 +82,33 @@ build_macos_host() {
   local build_dir="${SCRATCH_ROOT}/build-macos-arm64"
   local destdir="${SCRATCH_ROOT}/stage/macos-arm64"
   local prefix="${destdir}/lgpl-out"
-  rm -rf "${build_dir}" "${destdir}"
-  mkdir -p "${build_dir}" "${destdir}"
-  (
-    cd "${build_dir}"
-    "${SRC_DIR}/configure" "${FFMPEG_LGPL_FLAGS[@]}" --prefix="/lgpl-out" --arch=arm64 \
-      --cc="xcrun --sdk macosx clang" \
-      --extra-cflags="-arch arm64 -mmacosx-version-min=14.0 -O3 -fPIC -fstack-protector-strong" \
-      --extra-ldflags="-arch arm64 -mmacosx-version-min=14.0" \
-      --install-name-dir="@loader_path"
-    verify_no_gpl_in_config "${build_dir}"
-    make -j"${JOBS}" && make DESTDIR="${destdir}" install
-  )
-  for lib in "${FFMPEG_CANONICAL_LIBS[@]}"; do
-    cp "$(readlink -f "${prefix}/lib/${lib}.dylib")" "${OUT_ROOT}/macos-arm64/${lib}.dylib"
-    install_name_tool -id "@loader_path/${lib}.dylib" "${OUT_ROOT}/macos-arm64/${lib}.dylib"
-  done
-  for lib in "${FFMPEG_CANONICAL_LIBS[@]}"; do
-    local target="${OUT_ROOT}/macos-arm64/${lib}.dylib"
-    while IFS= read -r dep; do
-      for canon in "${FFMPEG_CANONICAL_LIBS[@]}"; do
-        [[ "${dep}" == *"/${canon}."*.dylib ]] && install_name_tool -change "${dep}" "@loader_path/${canon}.dylib" "${target}"
-      done
-    done < <(otool -L "${target}" | tail -n +2 | awk '{print $1}')
-    strip -x "${target}" || true
-  done
+  if [[ "${BRIDGE_ONLY}" -eq 0 || ! -f "${OUT_ROOT}/macos-arm64/libavcodec.dylib" || ! -f "${prefix}/include/libavformat/avformat.h" ]]; then
+    rm -rf "${build_dir}" "${destdir}"
+    mkdir -p "${build_dir}" "${destdir}"
+    (
+      cd "${build_dir}"
+      "${SRC_DIR}/configure" "${FFMPEG_LGPL_FLAGS[@]}" --prefix="/lgpl-out" --arch=arm64 \
+        --cc="xcrun --sdk macosx clang" \
+        --extra-cflags="-arch arm64 -mmacosx-version-min=14.0 -O3 -fPIC -fstack-protector-strong" \
+        --extra-ldflags="-arch arm64 -mmacosx-version-min=14.0" \
+        --install-name-dir="@loader_path"
+      verify_no_gpl_in_config "${build_dir}"
+      make -j"${JOBS}" && make DESTDIR="${destdir}" install
+    )
+    for lib in "${FFMPEG_CANONICAL_LIBS[@]}"; do
+      cp "$(readlink -f "${prefix}/lib/${lib}.dylib")" "${OUT_ROOT}/macos-arm64/${lib}.dylib"
+      install_name_tool -id "@loader_path/${lib}.dylib" "${OUT_ROOT}/macos-arm64/${lib}.dylib"
+    done
+    for lib in "${FFMPEG_CANONICAL_LIBS[@]}"; do
+      local target="${OUT_ROOT}/macos-arm64/${lib}.dylib"
+      while IFS= read -r dep; do
+        for canon in "${FFMPEG_CANONICAL_LIBS[@]}"; do
+          [[ "${dep}" == *"/${canon}."*.dylib ]] && install_name_tool -change "${dep}" "@loader_path/${canon}.dylib" "${target}"
+        done
+      done < <(otool -L "${target}" | tail -n +2 | awk '{print $1}')
+      strip -x "${target}" || true
+    done
+  fi
   local jni_flags=() jni_src=()
   if [[ -n "${JAVA_HOME_DIR}" && -f "${JAVA_HOME_DIR}/include/jni.h" ]]; then
     jni_flags+=("-I${JAVA_HOME_DIR}/include" "-I${JAVA_HOME_DIR}/include/darwin")
@@ -152,22 +162,25 @@ build_ios_slice() {
   local destdir="${SCRATCH_ROOT}/stage/${slice_name}"
   local prefix="${destdir}/lgpl-out"
   local fw_root="${SCRATCH_ROOT}/frameworks/${slice_name}"
-  rm -rf "${build_dir}" "${destdir}" "${fw_root}" && mkdir -p "${build_dir}" "${destdir}" "${fw_root}"
-  (
-    cd "${build_dir}"
-    "${SRC_DIR}/configure" "${FFMPEG_LGPL_FLAGS[@]}" --prefix="/lgpl-out" \
-      --enable-cross-compile --target-os=darwin --arch=arm64 --sysroot="${sdk_path}" \
-      --cc="xcrun --sdk ${sdk_name} clang" --as="xcrun --sdk ${sdk_name} clang" \
-      --ar="xcrun --sdk ${sdk_name} ar" --ranlib="xcrun --sdk ${sdk_name} ranlib" --strip="xcrun --sdk ${sdk_name} strip" \
-      --extra-cflags="-arch arm64 ${min_flag} -O3 -fPIC -fstack-protector-strong" \
-      --extra-ldflags="-arch arm64 ${min_flag}" \
-      --install-name-dir="@rpath"
-    verify_no_gpl_in_config "${build_dir}"
-    make -j"${JOBS}" && make DESTDIR="${destdir}" install
-  )
-  for lib in "${FFMPEG_CANONICAL_LIBS[@]}"; do
-    package_ios_fw "$(readlink -f "${prefix}/lib/${lib}.dylib")" "${lib}" "${fw_root}/${lib}.framework" "${platform_name}"
-  done
+  if [[ "${BRIDGE_ONLY}" -eq 0 || ! -f "${prefix}/lib/libavcodec.dylib" || ! -f "${prefix}/include/libavformat/avformat.h" ]]; then
+    rm -rf "${build_dir}" "${destdir}" "${fw_root}" && mkdir -p "${build_dir}" "${destdir}" "${fw_root}"
+    (
+      cd "${build_dir}"
+      "${SRC_DIR}/configure" "${FFMPEG_LGPL_FLAGS[@]}" --prefix="/lgpl-out" \
+        --enable-cross-compile --target-os=darwin --arch=arm64 --sysroot="${sdk_path}" \
+        --cc="xcrun --sdk ${sdk_name} clang" --as="xcrun --sdk ${sdk_name} clang" \
+        --ar="xcrun --sdk ${sdk_name} ar" --ranlib="xcrun --sdk ${sdk_name} ranlib" --strip="xcrun --sdk ${sdk_name} strip" \
+        --extra-cflags="-arch arm64 ${min_flag} -O3 -fPIC -fstack-protector-strong" \
+        --extra-ldflags="-arch arm64 ${min_flag}" \
+        --install-name-dir="@rpath"
+      verify_no_gpl_in_config "${build_dir}"
+      make -j"${JOBS}" && make DESTDIR="${destdir}" install
+    )
+    for lib in "${FFMPEG_CANONICAL_LIBS[@]}"; do
+      package_ios_fw "$(readlink -f "${prefix}/lib/${lib}.dylib")" "${lib}" "${fw_root}/${lib}.framework" "${platform_name}"
+    done
+  fi
+  mkdir -p "${fw_root}"
   xcrun --sdk "${sdk_name}" clang -std=c11 -dynamiclib -fPIC -O2 -Wall -Wextra -Werror \
     -fstack-protector-strong ${PREFIX_MAP_FLAGS} \
     -DHANBAM_WITH_FFMPEG -arch arm64 ${min_flag} -isysroot "${sdk_path}" \
@@ -186,24 +199,27 @@ build_android_abi() {
   local destdir="${SCRATCH_ROOT}/stage/android-${abi}"
   local prefix="${destdir}/lgpl-out"
   local out_dir="${OUT_ROOT}/android/jniLibs/${abi}"
-  rm -rf "${build_dir}" "${destdir}" && mkdir -p "${build_dir}" "${destdir}" "${out_dir}"
-  (
-    export PATH="${NDK_LLVM_BIN}:${PATH}"
-    cd "${build_dir}"
-    "${SRC_DIR}/configure" "${FFMPEG_LGPL_FLAGS[@]}" --prefix="/lgpl-out" \
-      --enable-cross-compile --target-os=android --arch="${arch}" --cpu="${cpu}" \
-      --cc="${triple}26-clang" --cxx="${triple}26-clang++" \
-      --ar="llvm-ar" --nm="llvm-nm" --ranlib="llvm-ranlib" --strip="llvm-strip" \
-      --extra-cflags="-O3 -fPIC -fstack-protector-strong -D_FORTIFY_SOURCE=2" \
-      --extra-ldflags="-Wl,-z,relro,-z,now,-z,noexecstack,-z,max-page-size=16384" \
-      ${extra_cfg[@]+"${extra_cfg[@]}"}
-    verify_no_gpl_in_config "${build_dir}"
-    make -j"${JOBS}" && make DESTDIR="${destdir}" install
-  )
-  for lib in "${FFMPEG_CANONICAL_LIBS[@]}"; do
-    cp "$(readlink -f "${prefix}/lib/${lib}.so")" "${out_dir}/${lib}.so"
-    "${NDK_LLVM_BIN}/llvm-strip" --strip-unneeded "${out_dir}/${lib}.so"
-  done
+  mkdir -p "${out_dir}"
+  if [[ "${BRIDGE_ONLY}" -eq 0 || ! -f "${out_dir}/libavcodec.so" || ! -f "${prefix}/include/libavformat/avformat.h" ]]; then
+    rm -rf "${build_dir}" "${destdir}" && mkdir -p "${build_dir}" "${destdir}" "${out_dir}"
+    (
+      export PATH="${NDK_LLVM_BIN}:${PATH}"
+      cd "${build_dir}"
+      "${SRC_DIR}/configure" "${FFMPEG_LGPL_FLAGS[@]}" --prefix="/lgpl-out" \
+        --enable-cross-compile --target-os=android --arch="${arch}" --cpu="${cpu}" \
+        --cc="${triple}26-clang" --cxx="${triple}26-clang++" \
+        --ar="llvm-ar" --nm="llvm-nm" --ranlib="llvm-ranlib" --strip="llvm-strip" \
+        --extra-cflags="-O3 -fPIC -fstack-protector-strong -D_FORTIFY_SOURCE=2" \
+        --extra-ldflags="-Wl,-z,relro,-z,now,-z,noexecstack,-z,max-page-size=16384" \
+        ${extra_cfg[@]+"${extra_cfg[@]}"}
+      verify_no_gpl_in_config "${build_dir}"
+      make -j"${JOBS}" && make DESTDIR="${destdir}" install
+    )
+    for lib in "${FFMPEG_CANONICAL_LIBS[@]}"; do
+      cp "$(readlink -f "${prefix}/lib/${lib}.so")" "${out_dir}/${lib}.so"
+      "${NDK_LLVM_BIN}/llvm-strip" --strip-unneeded "${out_dir}/${lib}.so"
+    done
+  fi
   (
     export PATH="${NDK_LLVM_BIN}:${PATH}"
     "${triple}26-clang" -std=c11 -shared -fPIC -O2 -Wall -Wextra -Werror \

@@ -551,3 +551,292 @@ hb_status_t hb_probe_media_uri(
     return HB_ERR_UNSUPPORTED_CODEC;
 #endif
 }
+
+static void sanitize_json_token(const char *src, char *dst, size_t dst_cap) {
+    if (dst == NULL || dst_cap == 0U) {
+        return;
+    }
+    size_t pos = 0U;
+    if (src != NULL) {
+        for (const unsigned char *p = (const unsigned char *)src; *p != '\0' && pos + 1U < dst_cap; p++) {
+            if (*p == '"' || *p == '\\' || *p < 0x20U || *p == 0x7FU) {
+                dst[pos++] = '_';
+            } else {
+                dst[pos++] = (char)*p;
+            }
+        }
+    }
+    dst[pos] = '\0';
+}
+
+hb_status_t hb_probe_media_uri_json(
+    const char *media_uri,
+    hb_network_profile_kind_t net_kind,
+    char *out_json_buf,
+    size_t out_json_buf_size
+) {
+    if (out_json_buf == NULL || out_json_buf_size < 16U) {
+        return HB_ERR_INVALID_ARG;
+    }
+    hb_stream_probe_t probe;
+    hb_status_t st = hb_probe_media_uri(media_uri, net_kind, &probe);
+    if (st != HB_OK) {
+        out_json_buf[0] = '\0';
+        return st;
+    }
+
+    char v_codec[48];
+    char a_codec[48];
+    char badge[48];
+    sanitize_json_token(probe.video_codec, v_codec, sizeof(v_codec));
+    sanitize_json_token(probe.audio_codec, a_codec, sizeof(a_codec));
+    sanitize_json_token(hb_format_audio_badge(probe.audio_codec), badge, sizeof(badge));
+
+    int written = snprintf(
+        out_json_buf,
+        out_json_buf_size,
+        "{\"duration_ms\":%" PRId64
+        ",\"video_width\":%" PRId32
+        ",\"video_height\":%" PRId32
+        ",\"audio_sample_rate\":%" PRId32
+        ",\"audio_channels\":%" PRId32
+        ",\"requires_hw_video_decoder\":%u"
+        ",\"requires_hw_audio_decoder\":%u"
+        ",\"video_codec\":\"%s\""
+        ",\"audio_codec\":\"%s\""
+        ",\"audio_badge\":\"%s\"}",
+        probe.duration_ms,
+        probe.video_width,
+        probe.video_height,
+        probe.audio_sample_rate,
+        probe.audio_channels,
+        (unsigned int)(probe.requires_hw_video_decoder ? 1U : 0U),
+        (unsigned int)(probe.requires_hw_audio_decoder ? 1U : 0U),
+        v_codec,
+        a_codec,
+        badge
+    );
+    if (written < 0) {
+        out_json_buf[0] = '\0';
+        return HB_ERR_IO;
+    }
+    if ((size_t)written >= out_json_buf_size) {
+        out_json_buf[0] = '\0';
+        return HB_ERR_BUFFER_TOO_SMALL;
+    }
+    return HB_OK;
+}
+
+hb_status_t hb_decode_media_pcm16k_window(
+    const char *media_uri,
+    int64_t start_ms,
+    uint32_t duration_ms,
+    int16_t *out_s16le,
+    size_t out_capacity_samples,
+    size_t *out_written_samples
+) {
+    if (out_written_samples != NULL) {
+        *out_written_samples = 0U;
+    }
+    if (media_uri == NULL || media_uri[0] == '\0' || start_ms < 0 || duration_ms == 0U || out_s16le == NULL) {
+        return HB_ERR_INVALID_ARG;
+    }
+    if (!is_safe_media_uri(media_uri)) {
+        return HB_ERR_INVALID_ARG;
+    }
+
+    uint64_t target_samples_u64 = ((uint64_t)duration_ms * (uint64_t)HB_PCM_TARGET_SAMPLE_RATE) / 1000ULL;
+    if (target_samples_u64 == 0U) {
+        target_samples_u64 = 1U;
+    }
+    if (target_samples_u64 * (uint64_t)HB_PCM_S16LE_BYTES_PER_SAMPLE > (uint64_t)HB_PCM_DEFAULT_MEMORY_BUDGET_BYTES) {
+        return HB_ERR_MEMORY_LIMIT;
+    }
+    if (target_samples_u64 > (uint64_t)out_capacity_samples) {
+        return HB_ERR_BUFFER_TOO_SMALL;
+    }
+
+#ifdef HANBAM_WITH_FFMPEG
+    const size_t target_samples = (size_t)target_samples_u64;
+    AVFormatContext *fmt_ctx = NULL;
+    if (avformat_open_input(&fmt_ctx, media_uri, NULL, NULL) < 0 || fmt_ctx == NULL) {
+        return HB_ERR_IO;
+    }
+    if (avformat_find_stream_info(fmt_ctx, NULL) < 0) {
+        avformat_close_input(&fmt_ctx);
+        return HB_ERR_IO;
+    }
+
+    int a_idx = av_find_best_stream(fmt_ctx, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0);
+    if (a_idx < 0) {
+        avformat_close_input(&fmt_ctx);
+        return HB_EOF;
+    }
+
+    AVStream *audio_stream = fmt_ctx->streams[a_idx];
+    const AVCodecParameters *apar = audio_stream->codecpar;
+    const AVCodec *decoder = avcodec_find_decoder(apar->codec_id);
+    if (decoder == NULL) {
+        /* Patented audio codecs are disabled in LGPL FFmpeg: delegate to OS hardware decoder. */
+        avformat_close_input(&fmt_ctx);
+        return HB_ERR_UNSUPPORTED_CODEC;
+    }
+
+    AVCodecContext *dec_ctx = avcodec_alloc_context3(decoder);
+    if (dec_ctx == NULL) {
+        avformat_close_input(&fmt_ctx);
+        return HB_ERR_MEMORY_LIMIT;
+    }
+    if (avcodec_parameters_to_context(dec_ctx, apar) < 0 || avcodec_open2(dec_ctx, decoder, NULL) < 0) {
+        avcodec_free_context(&dec_ctx);
+        avformat_close_input(&fmt_ctx);
+        return HB_ERR_IO;
+    }
+
+    AVChannelLayout in_layout;
+    memset(&in_layout, 0, sizeof(in_layout));
+    if (dec_ctx->ch_layout.nb_channels > 0 && dec_ctx->ch_layout.order != AV_CHANNEL_ORDER_UNSPEC) {
+        av_channel_layout_copy(&in_layout, &dec_ctx->ch_layout);
+    } else {
+        int ch = (dec_ctx->ch_layout.nb_channels > 0) ? dec_ctx->ch_layout.nb_channels : 2;
+        av_channel_layout_default(&in_layout, ch);
+    }
+    AVChannelLayout out_layout = AV_CHANNEL_LAYOUT_MONO;
+
+    SwrContext *swr_ctx = NULL;
+    if (swr_alloc_set_opts2(
+            &swr_ctx,
+            &out_layout,
+            AV_SAMPLE_FMT_S16,
+            HB_PCM_TARGET_SAMPLE_RATE,
+            &in_layout,
+            dec_ctx->sample_fmt,
+            dec_ctx->sample_rate > 0 ? dec_ctx->sample_rate : 48000,
+            0,
+            NULL
+        ) < 0 || swr_ctx == NULL || swr_init(swr_ctx) < 0) {
+        av_channel_layout_uninit(&in_layout);
+        av_channel_layout_uninit(&out_layout);
+        swr_free(&swr_ctx);
+        avcodec_free_context(&dec_ctx);
+        avformat_close_input(&fmt_ctx);
+        return HB_ERR_IO;
+    }
+    av_channel_layout_uninit(&in_layout);
+    av_channel_layout_uninit(&out_layout);
+
+    if (start_ms > 0) {
+        AVRational ms_tb;
+        ms_tb.num = 1;
+        ms_tb.den = 1000;
+        int64_t seek_ts = av_rescale_q(start_ms, ms_tb, audio_stream->time_base);
+        if (av_seek_frame(fmt_ctx, a_idx, seek_ts, AVSEEK_FLAG_BACKWARD) >= 0) {
+            avcodec_flush_buffers(dec_ctx);
+        }
+    }
+
+    AVPacket *pkt = av_packet_alloc();
+    AVFrame *frame = av_frame_alloc();
+    if (pkt == NULL || frame == NULL) {
+        av_frame_free(&frame);
+        av_packet_free(&pkt);
+        swr_free(&swr_ctx);
+        avcodec_free_context(&dec_ctx);
+        avformat_close_input(&fmt_ctx);
+        return HB_ERR_MEMORY_LIMIT;
+    }
+
+    size_t written = 0U;
+    AVRational ms_tb;
+    ms_tb.num = 1;
+    ms_tb.den = 1000;
+
+    while (written < target_samples && av_read_frame(fmt_ctx, pkt) >= 0) {
+        if (pkt->stream_index != a_idx) {
+            av_packet_unref(pkt);
+            continue;
+        }
+        int send_rc = avcodec_send_packet(dec_ctx, pkt);
+        av_packet_unref(pkt);
+        if (send_rc < 0) {
+            continue;
+        }
+
+        while (written < target_samples) {
+            int recv_rc = avcodec_receive_frame(dec_ctx, frame);
+            if (recv_rc == AVERROR(EAGAIN) || recv_rc == AVERROR_EOF) {
+                break;
+            }
+            if (recv_rc < 0) {
+                break;
+            }
+
+            if (start_ms > 0 && frame->best_effort_timestamp != AV_NOPTS_VALUE && dec_ctx->sample_rate > 0) {
+                int64_t frame_start_ms = av_rescale_q(frame->best_effort_timestamp, audio_stream->time_base, ms_tb);
+                int64_t frame_dur_ms = ((int64_t)frame->nb_samples * 1000LL) / (int64_t)dec_ctx->sample_rate;
+                if (frame_start_ms + frame_dur_ms < start_ms) {
+                    av_frame_unref(frame);
+                    continue;
+                }
+            }
+
+            int remaining = (int)(target_samples - written);
+            uint8_t *out_planes[1];
+            out_planes[0] = (uint8_t *)(out_s16le + written);
+            int converted = swr_convert(
+                swr_ctx,
+                out_planes,
+                remaining,
+                (const uint8_t **)frame->extended_data,
+                frame->nb_samples
+            );
+            if (converted > 0) {
+                written += (size_t)converted;
+            }
+            av_frame_unref(frame);
+        }
+    }
+
+    /* Flush decoder & resampler if window is not yet filled. */
+    if (written < target_samples && avcodec_send_packet(dec_ctx, NULL) >= 0) {
+        while (written < target_samples && avcodec_receive_frame(dec_ctx, frame) >= 0) {
+            int remaining = (int)(target_samples - written);
+            uint8_t *out_planes[1];
+            out_planes[0] = (uint8_t *)(out_s16le + written);
+            int converted = swr_convert(
+                swr_ctx,
+                out_planes,
+                remaining,
+                (const uint8_t **)frame->extended_data,
+                frame->nb_samples
+            );
+            if (converted > 0) {
+                written += (size_t)converted;
+            }
+            av_frame_unref(frame);
+        }
+    }
+    if (written < target_samples) {
+        int remaining = (int)(target_samples - written);
+        uint8_t *out_planes[1];
+        out_planes[0] = (uint8_t *)(out_s16le + written);
+        int flushed = swr_convert(swr_ctx, out_planes, remaining, NULL, 0);
+        if (flushed > 0) {
+            written += (size_t)flushed;
+        }
+    }
+
+    av_frame_free(&frame);
+    av_packet_free(&pkt);
+    swr_free(&swr_ctx);
+    avcodec_free_context(&dec_ctx);
+    avformat_close_input(&fmt_ctx);
+
+    if (out_written_samples != NULL) {
+        *out_written_samples = written;
+    }
+    return (written == 0U) ? HB_EOF : HB_OK;
+#else
+    return HB_ERR_UNSUPPORTED_CODEC;
+#endif
+}

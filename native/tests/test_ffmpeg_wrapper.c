@@ -47,6 +47,14 @@ int main(void) {
     assert(hb_probe_media_uri("https://alice:secret@example.com/v.mp4", HB_NET_WAN_WEBDAV, &probe) == HB_ERR_INVALID_ARG);
     assert(hb_probe_media_uri("https://example.com/v.mp4?access_token=abc", HB_NET_WAN_WEBDAV, &probe) == HB_ERR_INVALID_ARG);
 
+    char probe_json[512];
+    assert(hb_probe_media_uri_json("tcp://127.0.0.1:9000", HB_NET_LOCAL, probe_json, sizeof(probe_json)) == HB_ERR_INVALID_ARG);
+
+    int16_t win_buf[160];
+    size_t win_written = 0;
+    assert(hb_decode_media_pcm16k_window("https://alice:pw@example.com/a.mp4", 0, 10, win_buf, 160U, &win_written) == HB_ERR_INVALID_ARG);
+    assert(hb_decode_media_pcm16k_window("/nonexistent.wav", 0, 10, win_buf, 160U, &win_written) == HB_ERR_UNSUPPORTED_CODEC);
+
     printf("All hanbam-player-lib C11 FFmpeg wrapper & security tests passed.\n");
     return 0;
 }

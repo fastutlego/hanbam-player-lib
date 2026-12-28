@@ -73,18 +73,26 @@ has() { # list option, names...
 protocols="$(run ffmpeg -hide_banner -protocols | awk '/^  /{print $1}' | sort -u | tr '\n' ' ')"
 [[ "${protocols}" == "file pipe " ]] || fail "Unexpected protocols: ${protocols}"
 case "${OS}:${PKG}" in
-  linux:*arm64) ENCODERS=(libopenh264 h264_vaapi h264_nvenc); SOFT=(libopenh264) ;;
-  linux:*) ENCODERS=(libopenh264 h264_vaapi h264_nvenc h264_qsv); SOFT=(libopenh264) ;;
-  windows:*) ENCODERS=(h264_mf h264_nvenc h264_qsv h264_amf); SOFT=(h264_mf) ;;
-  macos:*) ENCODERS=(h264_videotoolbox); SOFT=(h264_videotoolbox -allow_sw 1) ;;
+  linux:*arm64) CODECS=(h264 hevc aac); AAC=aac; ENCODERS=(libopenh264 h264_vaapi h264_nvenc); SOFT=(libopenh264) ;;
+  linux:*) CODECS=(h264 hevc aac); AAC=aac; ENCODERS=(libopenh264 h264_vaapi h264_nvenc h264_qsv); SOFT=(libopenh264) ;;
+  windows:*) CODECS=(h264_mf hevc_mf aac_mf); AAC=aac_mf; ENCODERS=(h264_mf h264_nvenc h264_qsv h264_amf); SOFT=(h264_mf) ;;
+  macos:*) CODECS=(h264_vt hevc_vt aac_at); AAC=aac_at; ENCODERS=(h264_videotoolbox); SOFT=(h264_videotoolbox -allow_sw 1) ;;
 esac
-has encoders "${ENCODERS[@]}" aac mjpeg srt pcm_s16le wrapped_avframe
-has decoders wrapped_avframe h264 hevc av1 libdav1d vp8 vp9 mpeg1video mpeg2video mpeg4 msmpeg4 wmv3 vc1 rv40 theora mjpeg png \
-  aac ac3 eac3 dca truehd mp3float mp2float flac alac opus vorbis wmav2 ape wavpack subrip ass webvtt mov_text sami pgssub
+has encoders "${ENCODERS[@]}" "${AAC}" mjpeg srt pcm_s16le wrapped_avframe
+has decoders wrapped_avframe "${CODECS[@]}" av1 libdav1d vp8 vp9 mpeg1video mpeg2video mpeg4 msmpeg4 wmv3 vc1 rv40 theora mjpeg png \
+  ac3 eac3 dca truehd mp3float mp2float flac alac opus vorbis wmav2 ape wavpack subrip ass webvtt mov_text sami pgssub
 has muxers hls mpegts mp4 srt wav image2pipe null
 has demuxers mov matroska avi asf flv mpegts mpeg mpegvideo ogg mp3 aac flac wav w64 aiff ape wv rm srt ass webvtt sami lavfi
 has filters scale format hwupload yadif zscale tonemap aresample aformat color
 has bsfs h264_mp4toannexb hevc_mp4toannexb aac_adtstoasc extract_extradata
+if [[ "${OS}" != linux ]]; then
+  # Windows and macOS decode and encode these themselves, see configure_flags.sh.
+  for name in h264 hevc aac aac_latm aac_fixed; do
+    ! run ffmpeg -hide_banner -decoders | awk -v n="${name}" '$2==n{f=1}END{exit !f}' || fail "FFmpeg's own ${name} decoder present"
+  done
+  ! run ffmpeg -hide_banner -encoders | awk '$2=="aac"{f=1}END{exit !f}' || fail "FFmpeg's own aac encoder present"
+  pass "H.264, HEVC and AAC are left to the operating system"
+fi
 pass "Required components present, protocols limited to file and pipe"
 
 [[ -n "${SAMPLES}" ]] || { echo "[OK] ${PKG##*/} (no samples: operation tests skipped)"; exit 0; }
@@ -98,17 +106,34 @@ probe() { run ffprobe -v error -of csv=p=0 "$@"; }
 in_() { native "${SAMPLES}/$1"; }
 out_() { native "${TMP}/$1"; }
 
+# On Windows HEVC comes from an extension that may not be installed.
+NO_HEVC=""
+if [[ "${OS}" == windows ]] && ! ff -i "$(in_ hevc-ac3.mkv)" -map 0:v -frames:v 1 -f null - 2>/dev/null; then
+  NO_HEVC=1; echo "[NOTE] No HEVC decoder in this Windows (HEVC Video Extensions): HEVC clips are only probed"
+fi
+
+# Every correct decoder produces the same picture, whoever wrote it.
+exact() { # sample, pixel format, expected SHA-256 of all frames
+  local got; got="$(ff -i "$(in_ "$1")" -map 0:v -fps_mode passthrough -pix_fmt "$2" -f rawvideo pipe:1 | sha256)"
+  [[ "${got}" == "$3" ]] || fail "decoding $1: unexpected picture (${got})"
+}
+sha256() { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi | cut -d' ' -f1; }
+exact h264-aac.mp4 yuv420p 4500118cd9c825b1d394802cbde6281fd2c50f0d5cb45626403b5e3f28159b78
+[[ -n "${NO_HEVC}" ]] || { exact hevc-ac3.mkv yuv420p 3e8607a42c60f50c01188b61010941e124a363ea200a230dec6f0cb58cede101; exact hdr10-dca.mkv yuv420p10le 7e45efee082eb56b8a4fe8ae5507116ed33537c9efe1e2f074c1613de373ff0e; }
+pass "Decoded pictures are exact"
+
 # HWACCEL=none tests software decoding only, for machines whose video decoder does not work.
 for f in "${SAMPLES}"/*.{mp4,mkv,webm,avi,ts,wmv}; do
   name="$(basename "${f}")"; src="$(in_ "${name}")"
   [[ -n "$(probe -show_entries stream=codec_name "${src}")" ]] || fail "probe ${name}"
+  [[ -z "${NO_HEVC}" || "${name}" != h*-ac3.mkv && "${name}" != hdr10* ]] || continue
   filter="scale=-2:240,format=yuv420p"
   [[ "${name}" != hdr10* ]] || filter="zscale=t=linear:npl=100,tonemap=hable,zscale=p=bt709:t=bt709:m=bt709:r=tv,${filter}"
   mkdir -p "${TMP}/${name}"
   hls="$(native "${TMP}/${name}")"
   ff -protocol_whitelist file,pipe -hwaccel "${HWACCEL:-auto}" -i "file:${src}" -map 0:v:0 -map 0:a:0 -vf "${filter}" \
     -c:v "${SOFT[@]}" -b:v 1M -maxrate 2M -bufsize 2M -g 1000 -force_key_frames "expr:gte(t,n_forced*2)" \
-    -c:a aac -b:a 192k -ac 2 -ar 48000 -f hls -hls_time 2 -hls_list_size 0 -hls_playlist_type vod \
+    -c:a "${AAC}" -b:a 192k -ac 2 -ar 48000 -f hls -hls_time 2 -hls_list_size 0 -hls_playlist_type vod \
     -hls_flags temp_file+independent_segments -hls_segment_type fmp4 -hls_fmp4_init_filename init.mp4 \
     -hls_segment_options movflags=+frag_discont+skip_sidx -hls_segment_filename "${hls}/%d.m4s" "${hls}/index.m3u8" \
     || fail "HLS transcode of ${name}"

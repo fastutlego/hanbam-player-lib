@@ -1,0 +1,2297 @@
+Decoders for H.264, HEVC and AAC that hand the work to the operating system:
+h264_vt and hevc_vt (VideoToolbox), h264_mf, hevc_mf and aac_mf (Media Foundation).
+They replace FFmpeg's own decoders in the Windows and macOS builds. License: LGPL 2.1 or later, like FFmpeg.
+
+--- a/configure
++++ b/configure
+@@ -2770,6 +2770,7 @@
+     msmpeg4dec
+     msmpeg4enc
+     mss34dsp
++    osdec_h2645
+     pixblockdsp
+     qpeldsp
+     qsv
+@@ -3035,6 +3036,7 @@
+ faanidct_deps="faan"
+ faanidct_select="idctdsp"
+ h264dsp_select="startcode"
++osdec_h2645_select="golomb h264parse h264_parser h264_sei hevcparse hevc_parser hevc_sei"
+ h264parse_select="golomb"
+ h264_sei_select="atsc_a53 golomb"
+ hevcparse_select="golomb"
+@@ -3544,6 +3546,8 @@
+ 
+ aac_mediacodec_decoder_deps="mediacodec"
+ aac_mediacodec_decoder_select="aac_adtstoasc_bsf aac_parser"
++aac_mf_decoder_deps="mediafoundation"
++aac_mf_decoder_select="aac_adtstoasc_bsf"
+ aac_mf_encoder_deps="mediafoundation"
+ ac3_mf_encoder_deps="mediafoundation"
+ amrnb_mediacodec_decoder_deps="mediacodec"
+@@ -3579,7 +3583,11 @@
+ h264_mediacodec_decoder_select="h264_mp4toannexb_bsf h264_parser"
+ h264_mediacodec_encoder_deps="mediacodec"
+ h264_mediacodec_encoder_select="extract_extradata_bsf h264_metadata"
++h264_mf_decoder_deps="mediafoundation"
++h264_mf_decoder_select="osdec_h2645 h264_mp4toannexb_bsf"
+ h264_mf_encoder_deps="mediafoundation"
++h264_vt_decoder_deps="videotoolbox pthreads"
++h264_vt_decoder_select="osdec_h2645 h264_mp4toannexb_bsf"
+ h264_mmal_decoder_deps="mmal"
+ h264_nvenc_encoder_deps="nvenc"
+ h264_nvenc_encoder_select="atsc_a53"
+@@ -3606,7 +3614,11 @@
+ hevc_mediacodec_decoder_select="hevc_mp4toannexb_bsf hevc_parser"
+ hevc_mediacodec_encoder_deps="mediacodec"
+ hevc_mediacodec_encoder_select="extract_extradata_bsf hevc_metadata"
++hevc_mf_decoder_deps="mediafoundation"
++hevc_mf_decoder_select="osdec_h2645 hevc_mp4toannexb_bsf"
+ hevc_mf_encoder_deps="mediafoundation"
++hevc_vt_decoder_deps="videotoolbox pthreads"
++hevc_vt_decoder_select="osdec_h2645 hevc_mp4toannexb_bsf"
+ hevc_nvenc_encoder_deps="nvenc"
+ hevc_nvenc_encoder_select="atsc_a53"
+ hevc_oh_decoder_deps="ohcodec"
+--- a/libavcodec/Makefile
++++ b/libavcodec/Makefile
+@@ -163,6 +163,7 @@
+ OBJS-$(CONFIG_MSMPEG4ENC)              += msmpeg4enc.o msmpeg4.o msmpeg4data.o \
+                                           msmpeg4_vc1_data.o
+ OBJS-$(CONFIG_MSS34DSP)                += mss34dsp.o jpegquanttables.o
++OBJS-$(CONFIG_OSDEC_H2645)             += osdec_h2645.o
+ OBJS-$(CONFIG_PIXBLOCKDSP)             += pixblockdsp.o
+ OBJS-$(CONFIG_QPELDSP)                 += qpeldsp.o
+ OBJS-$(CONFIG_QSV)                     += qsv.o
+@@ -209,6 +210,7 @@
+                                           psymodel.o kbdwin.o \
+                                           mpeg4audio_sample_rates.o
+ OBJS-$(CONFIG_AAC_MEDIACODEC_DECODER)  += mediacodecdec.o
++OBJS-$(CONFIG_AAC_MF_DECODER)          += mfdec.o mf_utils.o
+ OBJS-$(CONFIG_AAC_MF_ENCODER)          += mfenc.o mf_utils.o
+ OBJS-$(CONFIG_AASC_DECODER)            += aasc.o msrledec.o
+ OBJS-$(CONFIG_AC3_DECODER)             += ac3dec_float.o ac3dec_data.o ac3.o \
+@@ -437,6 +439,7 @@
+                                           h2645data.o hw_base_encode_h264.o
+ OBJS-$(CONFIG_H264_MEDIACODEC_DECODER) += mediacodecdec.o
+ OBJS-$(CONFIG_H264_MEDIACODEC_ENCODER) += mediacodecenc.o
++OBJS-$(CONFIG_H264_MF_DECODER)         += mfdec.o mf_utils.o
+ OBJS-$(CONFIG_H264_MF_ENCODER)         += mfenc.o mf_utils.o
+ OBJS-$(CONFIG_H264_MMAL_DECODER)       += mmaldec.o
+ OBJS-$(CONFIG_H264_NVENC_ENCODER)      += nvenc_h264.o nvenc.o
+@@ -452,6 +455,7 @@
+ OBJS-$(CONFIG_H264_VULKAN_ENCODER)     += vulkan_encode.o vulkan_encode_h264.o \
+                                           hw_base_encode.o hw_base_encode_h264.o \
+                                           h264_levels.o h2645data.o
++OBJS-$(CONFIG_H264_VT_DECODER)         += videotoolboxdec.o
+ OBJS-$(CONFIG_H264_VIDEOTOOLBOX_ENCODER) += videotoolboxenc.o
+ OBJS-$(CONFIG_H264_V4L2M2M_DECODER)    += v4l2_m2m_dec.o
+ OBJS-$(CONFIG_H264_V4L2M2M_ENCODER)    += v4l2_m2m_enc.o
+@@ -469,6 +473,7 @@
+                                           h2645data.o hw_base_encode_h265.o
+ OBJS-$(CONFIG_HEVC_MEDIACODEC_DECODER) += mediacodecdec.o
+ OBJS-$(CONFIG_HEVC_MEDIACODEC_ENCODER) += mediacodecenc.o
++OBJS-$(CONFIG_HEVC_MF_DECODER)         += mfdec.o mf_utils.o
+ OBJS-$(CONFIG_HEVC_MF_ENCODER)         += mfenc.o mf_utils.o
+ OBJS-$(CONFIG_HEVC_NVENC_ENCODER)      += nvenc_hevc.o nvenc.o
+ OBJS-$(CONFIG_HEVC_OH_DECODER)         += ohcodec.o ohdec.o
+@@ -484,6 +489,7 @@
+                                           h265_profile_level.o h2645data.o
+ OBJS-$(CONFIG_HEVC_V4L2M2M_DECODER)    += v4l2_m2m_dec.o
+ OBJS-$(CONFIG_HEVC_V4L2M2M_ENCODER)    += v4l2_m2m_enc.o
++OBJS-$(CONFIG_HEVC_VT_DECODER)         += videotoolboxdec.o
+ OBJS-$(CONFIG_HEVC_VIDEOTOOLBOX_ENCODER) += videotoolboxenc.o
+ OBJS-$(CONFIG_HNM4_VIDEO_DECODER)      += hnm4video.o
+ OBJS-$(CONFIG_HQ_HQA_DECODER)          += hq_hqa.o hq_hqadsp.o hq_common.o canopus.o
+--- a/libavcodec/allcodecs.c
++++ b/libavcodec/allcodecs.c
+@@ -854,6 +854,7 @@
+  * above is available */
+ extern const FFCodec ff_aac_mediacodec_decoder;
+ extern const FFCodec ff_aac_mf_encoder;
++extern const FFCodec ff_aac_mf_decoder;
+ extern const FFCodec ff_ac3_mf_encoder;
+ extern const FFCodec ff_amrnb_mediacodec_decoder;
+ extern const FFCodec ff_amrwb_mediacodec_decoder;
+@@ -887,7 +888,9 @@
+ extern const FFCodec ff_h264_qsv_encoder;
+ extern const FFCodec ff_h264_v4l2m2m_encoder;
+ extern const FFCodec ff_h264_vaapi_encoder;
++extern const FFCodec ff_h264_mf_decoder;
+ extern const FFCodec ff_h264_videotoolbox_encoder;
++extern const FFCodec ff_h264_vt_decoder;
+ extern const FFCodec ff_h264_vulkan_encoder;
+ extern const FFCodec ff_hevc_amf_encoder;
+ extern const FFCodec ff_hevc_amf_decoder;
+@@ -896,6 +899,8 @@
+ extern const FFCodec ff_hevc_mediacodec_decoder;
+ extern const FFCodec ff_hevc_mediacodec_encoder;
+ extern const FFCodec ff_hevc_mf_encoder;
++extern const FFCodec ff_hevc_mf_decoder;
++extern const FFCodec ff_hevc_vt_decoder;
+ extern const FFCodec ff_hevc_nvenc_encoder;
+ extern const FFCodec ff_hevc_oh_decoder;
+ extern const FFCodec ff_hevc_oh_encoder;
+--- a/libavcodec/internal.h
++++ b/libavcodec/internal.h
+@@ -165,6 +165,7 @@
+ unsigned int ff_toupper4(unsigned int x);
+ 
+ int avpriv_h264_has_num_reorder_frames(AVCodecContext *avctx);
++int avpriv_osdec_reorder_known(AVCodecContext *avctx);
+ 
+ int avpriv_codec_get_cap_skip_frame_fill_param(const AVCodec *codec);
+ 
+--- a/libavcodec/mfdec.c
++++ b/libavcodec/mfdec.c
+@@ -0,0 +1,911 @@
++/*
++ * H.264, HEVC and AAC decoding through Windows Media Foundation
++ *
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++/*
++ * The pictures and sound are decoded by the codecs that are part of Windows
++ * (or, for HEVC, of Microsoft's extension from the store). This file only hands
++ * them the packets and copies out the result.
++ */
++
++#define COBJMACROS
++#if !defined(_WIN32_WINNT) || _WIN32_WINNT < 0x0602
++#undef _WIN32_WINNT
++#define _WIN32_WINNT 0x0602
++#endif
++
++#include "config_components.h"
++
++#include "mf_utils.h"
++#include "libavutil/channel_layout.h"
++#include "libavutil/imgutils.h"
++#include "libavutil/intreadwrite.h"
++#include "libavutil/mem.h"
++#include "codec_internal.h"
++#include "decode.h"
++#include "hwconfig.h"
++#include "internal.h"
++#include "mpeg4audio.h"
++#include "osdec_h2645.h"
++#include "compat/w32dlfcn.h"
++#if CONFIG_D3D11VA
++#include "libavutil/hwcontext_d3d11va.h"
++#endif
++
++/// Media Foundation counts in units of 100 ns
++#define MF_TIMEBASE (AVRational){1, 10000000}
++/// added to all times, as decoders may refuse negative ones
++#define MF_TIME_OFFSET (INT64_C(1000) * 10000000)
++#define MAX_PENDING_PROPS 64
++
++typedef struct MFDecProps {
++    int64_t      time;
++    AVPacket    *pkt; ///< properties only, no data
++    OSDecPicture pic;
++} MFDecProps;
++
++typedef struct MFDecContext {
++    const AVClass *av_class;
++    OSDecH2645 stream;     ///< must be second, see avpriv_osdec_reorder_known()
++
++    HMODULE library;
++    MFFunctions functions;
++    IMFTransform *mft;
++    IMFDXGIDeviceManager *dxgi_manager;
++    int unavailable;       ///< there is no decoder; do not search again for every packet
++    DWORD in_id, out_id;
++    MFT_OUTPUT_STREAM_INFO out_info;
++    int out_provides_samples;
++
++    IMFSample *pending;    ///< input the decoder had no room for yet
++    AVPacket  *pkt;
++    int half_picture;      ///< the last packet held the first of two fields
++    int fresh;             ///< nothing was sent since the start or the last flush
++    int draining, eof;
++
++    // video
++    MFDecProps props[MAX_PENDING_PROPS];
++    int nb_props;
++    int width, height;     ///< visible size
++    int coded_height;
++    int offset_x, offset_y;
++    int stride;
++    enum AVPixelFormat pix_fmt;
++
++    // audio
++    uint8_t *config;       ///< AudioSpecificConfig
++    int config_size;
++    int64_t nb_sent;
++} MFDecContext;
++
++#if !HAVE_UWP
++#define LOAD_MF_FUNCTION(context, func_name) \
++    context->functions.func_name = (void *)dlsym(context->library, #func_name); \
++    if (!context->functions.func_name) { \
++        av_log(avctx, AV_LOG_ERROR, "DLL mfplat.dll failed to find function " #func_name "\n"); \
++        return AVERROR_UNKNOWN; \
++    }
++#else
++#define LOAD_MF_FUNCTION(context, func_name) \
++    context->functions.func_name = func_name;
++#endif
++
++static int load_library(AVCodecContext *avctx)
++{
++    MFDecContext *c = avctx->priv_data;
++
++#if !HAVE_UWP
++    if (c->library)
++        return 0;
++    c->library = dlopen("mfplat.dll", 0);
++    if (!c->library) {
++        av_log(avctx, AV_LOG_ERROR, "mfplat.dll is missing: this edition of Windows needs the Media Feature Pack\n");
++        return AVERROR_DECODER_NOT_FOUND;
++    }
++#endif
++    LOAD_MF_FUNCTION(c, MFStartup);
++    LOAD_MF_FUNCTION(c, MFShutdown);
++    LOAD_MF_FUNCTION(c, MFCreateAlignedMemoryBuffer);
++    LOAD_MF_FUNCTION(c, MFCreateSample);
++    LOAD_MF_FUNCTION(c, MFCreateMediaType);
++    LOAD_MF_FUNCTION(c, MFCreateDXGIDeviceManager);
++    LOAD_MF_FUNCTION(c, MFTEnumEx);
++    return 0;
++}
++
++static void clear_props(MFDecContext *c)
++{
++    for (int i = 0; i < c->nb_props; i++)
++        av_packet_free(&c->props[i].pkt);
++    c->nb_props     = 0;
++    c->half_picture = 0;
++}
++
++static void destroy_mft(MFDecContext *c)
++{
++    if (c->pending)
++        IMFSample_Release(c->pending);
++    c->pending = NULL;
++    if (c->mft) {
++        if (c->dxgi_manager)
++            IMFTransform_ProcessMessage(c->mft, MFT_MESSAGE_SET_D3D_MANAGER, 0);
++        ff_free_mf(&c->functions, &c->mft);
++    }
++    if (c->dxgi_manager)
++        IMFDXGIDeviceManager_Release(c->dxgi_manager);
++    c->dxgi_manager = NULL;
++}
++
++/** Let the graphics chip decode if the caller gave us one. Without it Windows uses the processor. */
++static void use_graphics_chip(AVCodecContext *avctx)
++{
++#if CONFIG_D3D11VA
++    MFDecContext *c = avctx->priv_data;
++    AVHWDeviceContext *device = avctx->hw_device_ctx ? (AVHWDeviceContext *)avctx->hw_device_ctx->data : NULL;
++    AVD3D11VADeviceContext *d3d11;
++    IMFAttributes *attrs = NULL;
++    UINT32 aware = 0;
++    UINT token;
++    HRESULT hr;
++
++    if (!device || device->type != AV_HWDEVICE_TYPE_D3D11VA)
++        return;
++    d3d11 = device->hwctx;
++
++    if (SUCCEEDED(IMFTransform_GetAttributes(c->mft, &attrs)) && attrs) {
++        IMFAttributes_GetUINT32(attrs, &ff_MF_SA_D3D11_AWARE, &aware);
++        IMFAttributes_Release(attrs);
++    }
++    if (!aware)
++        return;
++
++    hr = c->functions.MFCreateDXGIDeviceManager(&token, &c->dxgi_manager);
++    if (SUCCEEDED(hr))
++        hr = IMFDXGIDeviceManager_ResetDevice(c->dxgi_manager, (IUnknown *)d3d11->device, token);
++    if (SUCCEEDED(hr))
++        hr = IMFTransform_ProcessMessage(c->mft, MFT_MESSAGE_SET_D3D_MANAGER, (ULONG_PTR)c->dxgi_manager);
++    if (FAILED(hr)) {
++        av_log(avctx, AV_LOG_WARNING, "decoding without the graphics chip: %s\n", ff_hr_str(hr));
++        if (c->dxgi_manager)
++            IMFDXGIDeviceManager_Release(c->dxgi_manager);
++        c->dxgi_manager = NULL;
++    }
++#endif
++}
++
++static HRESULT set_audio_input(AVCodecContext *avctx, IMFMediaType *type)
++{
++    MFDecContext *c = avctx->priv_data;
++    MPEG4AudioConfig m4ac;
++    uint8_t *data;
++    HRESULT hr;
++
++    if (avpriv_mpeg4audio_get_config2(&m4ac, c->config, c->config_size, 1, avctx) < 0)
++        return MF_E_INVALIDMEDIATYPE;
++
++    // The part of HEAACWAVEINFO after the WAVEFORMATEX, then the AudioSpecificConfig.
++    data = av_mallocz(12 + c->config_size);
++    if (!data)
++        return E_OUTOFMEMORY;
++    AV_WL16(data + 2, 0xfe); // profile and level: not specified
++    memcpy(data + 12, c->config, c->config_size);
++
++    IMFMediaType_SetGUID(type, &MF_MT_MAJOR_TYPE, &MFMediaType_Audio);
++    IMFMediaType_SetGUID(type, &MF_MT_SUBTYPE, &MFAudioFormat_AAC);
++    IMFMediaType_SetUINT32(type, &MF_MT_AUDIO_SAMPLES_PER_SECOND, m4ac.sample_rate);
++    IMFMediaType_SetUINT32(type, &MF_MT_AUDIO_NUM_CHANNELS, m4ac.channels);
++    IMFMediaType_SetUINT32(type, &MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
++    IMFMediaType_SetUINT32(type, &MF_MT_AAC_PAYLOAD_TYPE, 0); // raw AAC
++    IMFMediaType_SetUINT32(type, &MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, 0xfe);
++    hr = IMFMediaType_SetBlob(type, &MF_MT_USER_DATA, data, 12 + c->config_size);
++    av_free(data);
++    return hr;
++}
++
++static HRESULT set_video_input(AVCodecContext *avctx, IMFMediaType *type)
++{
++    IMFMediaType_SetGUID(type, &MF_MT_MAJOR_TYPE, &MFMediaType_Video);
++    IMFMediaType_SetGUID(type, &MF_MT_SUBTYPE, ff_codec_to_mf_subtype(avctx->codec_id));
++    IMFMediaType_SetUINT32(type, &MF_MT_INTERLACE_MODE, MFVideoInterlace_MixedInterlaceOrProgressive);
++    if (avctx->framerate.num > 0 && avctx->framerate.den > 0)
++        ff_MFSetAttributeRatio((IMFAttributes *)type, &MF_MT_FRAME_RATE,
++                               avctx->framerate.num, avctx->framerate.den);
++    return ff_MFSetAttributeSize((IMFAttributes *)type, &MF_MT_FRAME_SIZE,
++                                 avctx->coded_width, avctx->coded_height);
++}
++
++/** Higher is better, 0 is unusable. */
++static int score_output(AVCodecContext *avctx, IMFMediaType *type)
++{
++    if (avctx->codec_type == AVMEDIA_TYPE_AUDIO) {
++        switch (ff_media_type_to_sample_fmt((IMFAttributes *)type)) {
++        case AV_SAMPLE_FMT_FLT: return 2;
++        case AV_SAMPLE_FMT_S16: return 1;
++        default:                return 0;
++        }
++    } else {
++        enum AVPixelFormat fmt = ff_media_type_to_pix_fmt((IMFAttributes *)type);
++        if (fmt != AV_PIX_FMT_NV12 && fmt != AV_PIX_FMT_P010)
++            return 0;
++        return 1 + ((fmt == AV_PIX_FMT_P010) == (avctx->bits_per_raw_sample > 8));
++    }
++}
++
++static int read_audio_format(AVCodecContext *avctx, IMFMediaType *type)
++{
++    UINT32 rate = 0, channels = 0, mask = 0;
++
++    IMFMediaType_GetUINT32(type, &MF_MT_AUDIO_SAMPLES_PER_SECOND, &rate);
++    IMFMediaType_GetUINT32(type, &MF_MT_AUDIO_NUM_CHANNELS, &channels);
++    IMFMediaType_GetUINT32(type, &MF_MT_AUDIO_CHANNEL_MASK, &mask);
++    if (!rate || rate > INT_MAX || !channels || channels > 64)
++        return AVERROR_EXTERNAL;
++
++    avctx->sample_fmt  = ff_media_type_to_sample_fmt((IMFAttributes *)type);
++    avctx->sample_rate = rate;
++    av_channel_layout_uninit(&avctx->ch_layout);
++    if (!mask || av_popcount(mask) != channels ||
++        av_channel_layout_from_mask(&avctx->ch_layout, mask) < 0)
++        av_channel_layout_default(&avctx->ch_layout, channels);
++    return 0;
++}
++
++static int read_video_format(AVCodecContext *avctx, IMFMediaType *type)
++{
++    MFDecContext *c = avctx->priv_data;
++    UINT32 width, height, stride = 0;
++    MFVideoArea area;
++
++    if (FAILED(ff_MFGetAttributeSize((IMFAttributes *)type, &MF_MT_FRAME_SIZE, &width, &height)) ||
++        av_image_check_size(width, height, 0, avctx) < 0)
++        return AVERROR_EXTERNAL;
++
++    c->pix_fmt      = ff_media_type_to_pix_fmt((IMFAttributes *)type);
++    c->coded_height = height;
++    c->stride       = av_image_get_linesize(c->pix_fmt, width, 0);
++    if (SUCCEEDED(IMFMediaType_GetUINT32(type, &MF_MT_DEFAULT_STRIDE, &stride)) && (INT32)stride > c->stride)
++        c->stride = stride;
++
++    // The frame size may be rounded up to whole blocks; the rest says what to show.
++    c->offset_x = c->offset_y = 0;
++    c->width    = FFMIN(width,  avctx->width  > 0 ? avctx->width  : INT_MAX);
++    c->height   = FFMIN(height, avctx->height > 0 ? avctx->height : INT_MAX);
++    if (SUCCEEDED(IMFMediaType_GetBlob(type, &MF_MT_MINIMUM_DISPLAY_APERTURE, (UINT8 *)&area, sizeof(area), NULL)) &&
++        area.OffsetX.value >= 0 && area.OffsetY.value >= 0 && area.Area.cx > 0 && area.Area.cy > 0 &&
++        area.OffsetX.value + (int64_t)area.Area.cx <= width &&
++        area.OffsetY.value + (int64_t)area.Area.cy <= height) {
++        c->offset_x = area.OffsetX.value & ~1;
++        c->offset_y = area.OffsetY.value & ~1;
++        c->width    = area.Area.cx;
++        c->height   = area.Area.cy;
++    }
++    return 0;
++}
++
++static int choose_output(AVCodecContext *avctx)
++{
++    MFDecContext *c = avctx->priv_data;
++    IMFMediaType *best = NULL;
++    int best_score = 0, ret;
++    HRESULT hr;
++
++    for (DWORD i = 0; i < 100; i++) {
++        IMFMediaType *type = NULL;
++        int score;
++
++        hr = IMFTransform_GetOutputAvailableType(c->mft, c->out_id, i, &type);
++        if (FAILED(hr))
++            break;
++        score = score_output(avctx, type);
++        if (score > best_score) {
++            if (best)
++                IMFMediaType_Release(best);
++            best       = type;
++            best_score = score;
++        } else {
++            IMFMediaType_Release(type);
++        }
++    }
++    if (!best) {
++        av_log(avctx, AV_LOG_ERROR, "Windows offers no usable output format\n");
++        return AVERROR_EXTERNAL;
++    }
++
++    hr = IMFTransform_SetOutputType(c->mft, c->out_id, best, 0);
++    if (FAILED(hr)) {
++        av_log(avctx, AV_LOG_ERROR, "could not set the output format: %s\n", ff_hr_str(hr));
++        ret = AVERROR_EXTERNAL;
++        goto end;
++    }
++    ff_media_type_dump(avctx, best);
++    ret = avctx->codec_type == AVMEDIA_TYPE_AUDIO ? read_audio_format(avctx, best)
++                                                  : read_video_format(avctx, best);
++    if (ret < 0)
++        goto end;
++
++    hr = IMFTransform_GetOutputStreamInfo(c->mft, c->out_id, &c->out_info);
++    if (FAILED(hr)) {
++        ret = AVERROR_EXTERNAL;
++        goto end;
++    }
++    c->out_provides_samples = !!(c->out_info.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES |
++                                                        MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES));
++end:
++    IMFMediaType_Release(best);
++    return ret;
++}
++
++static int create_mft(AVCodecContext *avctx)
++{
++    MFDecContext *c = avctx->priv_data;
++    const int is_audio = avctx->codec_type == AVMEDIA_TYPE_AUDIO;
++    MFT_REGISTER_TYPE_INFO in = {
++        .guidMajorType = is_audio ? MFMediaType_Audio : MFMediaType_Video,
++        .guidSubtype   = *ff_codec_to_mf_subtype(avctx->codec_id),
++    };
++    IMFMediaType *type;
++    HRESULT hr;
++    int ret;
++
++    if (c->unavailable)
++        return AVERROR_DECODER_NOT_FOUND;
++    if ((ret = load_library(avctx)) < 0) {
++        c->unavailable = 1;
++        return ret;
++    }
++
++    ret = ff_instantiate_mf(avctx, &c->functions, is_audio ? MFT_CATEGORY_AUDIO_DECODER : MFT_CATEGORY_VIDEO_DECODER,
++                            &in, NULL, 0, &c->mft);
++    if (ret < 0) {
++        c->unavailable = 1;
++        av_log(avctx, AV_LOG_ERROR, "Windows has no %s decoder%s\n", avcodec_get_name(avctx->codec_id),
++               avctx->codec_id == AV_CODEC_ID_HEVC ? "; install HEVC Video Extensions from the Microsoft Store" : "");
++        return AVERROR_DECODER_NOT_FOUND;
++    }
++
++    hr = IMFTransform_GetStreamIDs(c->mft, 1, &c->in_id, 1, &c->out_id);
++    if (hr == E_NOTIMPL) {
++        c->in_id = c->out_id = 0;
++    } else if (FAILED(hr)) {
++        ret = AVERROR_EXTERNAL;
++        goto fail;
++    }
++
++    if (!is_audio)
++        use_graphics_chip(avctx);
++
++    hr = c->functions.MFCreateMediaType(&type);
++    if (FAILED(hr)) {
++        ret = AVERROR(ENOMEM);
++        goto fail;
++    }
++    hr = is_audio ? set_audio_input(avctx, type) : set_video_input(avctx, type);
++    if (SUCCEEDED(hr))
++        hr = IMFTransform_SetInputType(c->mft, c->in_id, type, 0);
++    IMFMediaType_Release(type);
++    if (FAILED(hr)) {
++        av_log(avctx, AV_LOG_ERROR, "Windows cannot decode this %s stream: %s\n",
++               avcodec_get_name(avctx->codec_id), ff_hr_str(hr));
++        ret = AVERROR_PATCHWELCOME;
++        goto fail;
++    }
++
++    if ((ret = choose_output(avctx)) < 0)
++        goto fail;
++
++    IMFTransform_ProcessMessage(c->mft, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
++    IMFTransform_ProcessMessage(c->mft, MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
++    c->fresh = 1;
++    return 0;
++
++fail:
++    destroy_mft(c);
++    return ret;
++}
++
++static void forget(MFDecContext *c, int i)
++{
++    av_packet_free(&c->props[i].pkt);
++    memmove(&c->props[i], &c->props[i + 1], (--c->nb_props - i) * sizeof(*c->props));
++}
++
++/** Remember what belongs to a packet until its picture or sound comes out again. */
++static int remember(MFDecContext *c, const AVPacket *pkt, const OSDecPicture *pic, int64_t time)
++{
++    MFDecProps *p;
++    int ret;
++
++    if (c->nb_props == MAX_PENDING_PROPS)
++        forget(c, 0);
++    p      = &c->props[c->nb_props];
++    p->pkt = av_packet_alloc();
++    if (!p->pkt)
++        return AVERROR(ENOMEM);
++    if ((ret = av_packet_copy_props(p->pkt, pkt)) < 0) {
++        av_packet_free(&p->pkt);
++        return ret;
++    }
++    p->time = time;
++    p->pic  = *pic;
++    c->nb_props++;
++    return 0;
++}
++
++static int submit(AVCodecContext *avctx, IMFSample *sample)
++{
++    MFDecContext *c = avctx->priv_data;
++    HRESULT hr = IMFTransform_ProcessInput(c->mft, c->in_id, sample, 0);
++
++    if (hr == MF_E_NOTACCEPTING) {
++        c->pending = sample;
++        return 0;
++    }
++    IMFSample_Release(sample);
++    if (FAILED(hr)) {
++        av_log(avctx, AV_LOG_ERROR, "Windows refused a packet: %s\n", ff_hr_str(hr));
++        return AVERROR_EXTERNAL;
++    }
++    return 0;
++}
++
++static int send_data(AVCodecContext *avctx, uint8_t *data, int size, const AVPacket *pkt,
++                     const OSDecPicture *pic)
++{
++    MFDecContext *c = avctx->priv_data;
++    IMFSample *sample = ff_create_memory_sample(&c->functions, data, size, 0);
++    int64_t time = AV_NOPTS_VALUE;
++    int ret;
++
++    if (!sample)
++        return AVERROR(ENOMEM);
++    if (pkt->pts != AV_NOPTS_VALUE) {
++        time = av_rescale_q(pkt->pts, avctx->pkt_timebase, MF_TIMEBASE) + MF_TIME_OFFSET;
++        IMFSample_SetSampleTime(sample, time);
++    }
++    // The second field ends up in the picture of the first.
++    c->half_picture = !c->half_picture && pic->field;
++    if ((!pic->field || c->half_picture) && (ret = remember(c, pkt, pic, time)) < 0) {
++        IMFSample_Release(sample);
++        return ret;
++    }
++    if (pkt->duration > 0)
++        IMFSample_SetSampleDuration(sample, av_rescale_q(pkt->duration, avctx->pkt_timebase, MF_TIMEBASE));
++    if (pic->key)
++        IMFSample_SetUINT32(sample, &MFSampleExtension_CleanPoint, TRUE);
++    if (c->fresh)
++        IMFSample_SetUINT32(sample, &MFSampleExtension_Discontinuity, TRUE);
++    c->fresh = 0;
++    return submit(avctx, sample);
++}
++
++static uint8_t *put_nal(uint8_t *p, const uint8_t *data, int size)
++{
++    AV_WB32(p, 1);
++    memcpy(p + 4, data, size);
++    return p + 4 + size;
++}
++
++static int send_video(AVCodecContext *avctx, AVPacket *pkt)
++{
++    MFDecContext *c = avctx->priv_data;
++    OSDecH2645 *s   = &c->stream;
++    const struct { const OSDecNAL *nals; int nb; } sets[] = {
++        { s->vps, OSDEC_MAX_VPS }, { s->sps, OSDEC_MAX_SPS }, { s->pps, OSDEC_MAX_PPS },
++    };
++    OSDecPicture pic;
++    uint8_t *data, *p;
++    int64_t size = 0;
++    int ret;
++
++    if ((ret = ff_osdec_parse(avctx, s, pkt, &pic)) < 0)
++        return avctx->skip_frame >= AVDISCARD_ALL ? 0 : ret;
++    if (pic.drop || avctx->skip_frame >= AVDISCARD_ALL ||
++        (avctx->skip_frame >= AVDISCARD_NONKEY && !pic.key))
++        return 0;
++    if (!c->mft && (ret = create_mft(avctx)) < 0)
++        return ret;
++
++    // When starting in the middle, the headers may only be in the container.
++    if (c->fresh)
++        for (int i = 0; i < FF_ARRAY_ELEMS(sets); i++)
++            for (int j = 0; j < sets[i].nb; j++)
++                size += sets[i].nals[j].data ? 4 + sets[i].nals[j].size : 0;
++    for (int i = 0; i < s->pkt.nb_nals; i++)
++        size += 4 + s->pkt.nals[i].raw_size;
++    if (size > INT_MAX)
++        return AVERROR_INVALIDDATA;
++    p = data = av_malloc(size);
++    if (!data)
++        return AVERROR(ENOMEM);
++    if (c->fresh)
++        for (int i = 0; i < FF_ARRAY_ELEMS(sets); i++)
++            for (int j = 0; j < sets[i].nb; j++)
++                if (sets[i].nals[j].data)
++                    p = put_nal(p, sets[i].nals[j].data, sets[i].nals[j].size);
++    for (int i = 0; i < s->pkt.nb_nals; i++) {
++        const H2645NAL *nal = &s->pkt.nals[i];
++        // Leave out enhancement layers (3D, Dolby Vision), which are not for this decoder.
++        if (avctx->codec_id == AV_CODEC_ID_HEVC ? nal->nuh_layer_id || nal->type >= 48
++                                                : nal->type == 14 || nal->type == 15 || nal->type == 20)
++            continue;
++        p = put_nal(p, nal->raw_data, nal->raw_size);
++    }
++
++    ret = send_data(avctx, data, p - data, pkt, &pic);
++    av_free(data);
++    return ret;
++}
++
++static int set_config(AVCodecContext *avctx, const uint8_t *data, int size)
++{
++    static const uint64_t layouts[] = {
++        [1] = AV_CH_LAYOUT_MONO, [2] = AV_CH_LAYOUT_STEREO, [3] = AV_CH_LAYOUT_SURROUND, [4] = AV_CH_LAYOUT_4POINT0,
++        [5] = AV_CH_LAYOUT_5POINT0_BACK, [6] = AV_CH_LAYOUT_5POINT1_BACK, [8] = AV_CH_LAYOUT_7POINT1_WIDE_BACK,
++    };
++    MFDecContext *c = avctx->priv_data;
++    MPEG4AudioConfig m4ac;
++    uint8_t *copy;
++    int channels, ret;
++
++    if (size == c->config_size && !memcmp(data, c->config, size))
++        return 0;
++    if ((ret = avpriv_mpeg4audio_get_config2(&m4ac, data, size, 1, avctx)) < 0)
++        return ret;
++    copy = av_memdup(data, size);
++    if (!copy)
++        return AVERROR(ENOMEM);
++    av_free(c->config);
++    c->config      = copy;
++    c->config_size = size;
++    destroy_mft(c);
++
++    // What a caller wants to know without decoding; corrected by the decoder itself later.
++    avctx->sample_rate = m4ac.sbr == 1 && m4ac.ext_sample_rate ? m4ac.ext_sample_rate : m4ac.sample_rate;
++    avctx->profile     = m4ac.object_type - 1;
++    channels = m4ac.ps == 1 ? 2 : m4ac.channels;
++    if (channels > 0 && channels < FF_ARRAY_ELEMS(layouts) && layouts[channels]) {
++        av_channel_layout_uninit(&avctx->ch_layout);
++        av_channel_layout_from_mask(&avctx->ch_layout, layouts[channels]);
++    }
++    return 0;
++}
++
++static int send_audio(AVCodecContext *avctx, AVPacket *pkt)
++{
++    MFDecContext *c = avctx->priv_data;
++    size_t size;
++    const uint8_t *config = av_packet_get_side_data(pkt, AV_PKT_DATA_NEW_EXTRADATA, &size);
++    OSDecPicture pic = { .key = 1 };
++    int ret;
++
++    if (config && size && (ret = set_config(avctx, config, size)) < 0)
++        return ret;
++    if (avctx->skip_frame >= AVDISCARD_ALL)
++        return 0;
++    if (!c->config_size) {
++        av_log(avctx, AV_LOG_ERROR, "AAC stream without a configuration\n");
++        return AVERROR_INVALIDDATA;
++    }
++    if (!c->mft && (ret = create_mft(avctx)) < 0)
++        return ret;
++    pic.order = c->nb_sent++;
++    return send_data(avctx, pkt->data, pkt->size, pkt, &pic);
++}
++
++static int output_audio(AVCodecContext *avctx, AVFrame *frame, const uint8_t *data, DWORD size)
++{
++    int block = av_get_bytes_per_sample(avctx->sample_fmt) * avctx->ch_layout.nb_channels;
++    int ret;
++
++    frame->nb_samples = size / block;
++    if (!frame->nb_samples)
++        return AVERROR(EAGAIN);
++    if ((ret = ff_get_buffer(avctx, frame, 0)) < 0)
++        return ret;
++    memcpy(frame->data[0], data, frame->nb_samples * (size_t)block);
++    return 0;
++}
++
++static int output_video(AVCodecContext *avctx, AVFrame *frame, uint8_t *data, DWORD size)
++{
++    MFDecContext *c = avctx->priv_data;
++    const int step  = c->pix_fmt == AV_PIX_FMT_P010 ? 2 : 1;
++    int rows = c->coded_height, ret;
++    uint8_t *planes[4] = { NULL };
++    int strides[4] = { c->stride, c->stride };
++
++    // A surface of the graphics chip can have more rows than the format says.
++    if (size % (c->stride * 3 / 2) == 0)
++        rows = FFMAX(rows, size / (c->stride * 3 / 2));
++    if ((int64_t)c->stride * rows * 3 / 2 > size) {
++        av_log(avctx, AV_LOG_ERROR, "picture is smaller than its format: %lu bytes\n", size);
++        return AVERROR_EXTERNAL;
++    }
++
++    if ((c->width != avctx->width || c->height != avctx->height) &&
++        (ret = ff_set_dimensions(avctx, c->width, c->height)) < 0)
++        return ret;
++    avctx->pix_fmt = c->pix_fmt;
++    if ((ret = ff_get_buffer(avctx, frame, 0)) < 0)
++        return ret;
++
++    planes[0] = data + (size_t)c->stride * c->offset_y + c->offset_x * step;
++    planes[1] = data + (size_t)c->stride * rows + (size_t)c->stride * (c->offset_y / 2) + c->offset_x * step;
++    av_image_copy2(frame->data, frame->linesize, planes, strides, c->pix_fmt, c->width, c->height);
++    return 0;
++}
++
++static int apply_props(AVCodecContext *avctx, AVFrame *frame, IMFSample *sample)
++{
++    MFDecContext *c = avctx->priv_data;
++    OSDecPicture pic;
++    LONGLONG time;
++    int found = -1, ret;
++
++    frame->pts     = AV_NOPTS_VALUE;
++    frame->pkt_dts = AV_NOPTS_VALUE;
++
++    if (SUCCEEDED(IMFSample_GetSampleTime(sample, &time)))
++        for (int i = 0; i < c->nb_props && found < 0; i++)
++            if (c->props[i].time != AV_NOPTS_VALUE && FFABS(c->props[i].time - time) <= 1)
++                found = i;
++    // Without a time of ours, go by the order: what comes out is the earliest still waiting.
++    if (found < 0)
++        for (int i = 0; i < c->nb_props; i++)
++            if (found < 0 || c->props[i].pic.order < c->props[found].pic.order)
++                found = i;
++    if (found < 0)
++        return 0;
++
++    ret = ff_decode_frame_props_from_pkt(avctx, frame, c->props[found].pkt);
++    pic = c->props[found].pic;
++    if (avctx->codec_type == AVMEDIA_TYPE_VIDEO) {
++        frame->pkt_dts   = c->props[found].pkt->dts;
++        frame->pict_type = pic.pict_type;
++        if (pic.key)
++            frame->flags |= AV_FRAME_FLAG_KEY;
++        if (pic.interlaced)
++            frame->flags |= AV_FRAME_FLAG_INTERLACED;
++        if (pic.interlaced && pic.top_field_first)
++            frame->flags |= AV_FRAME_FLAG_TOP_FIELD_FIRST;
++    } else {
++        frame->duration = av_rescale_q(frame->nb_samples, (AVRational){1, frame->sample_rate}, avctx->pkt_timebase);
++    }
++    // Anything earlier was swallowed by the decoder.
++    for (int i = c->nb_props - 1; i >= 0; i--)
++        if (c->props[i].pic.order <= pic.order)
++            forget(c, i);
++    return ret;
++}
++
++/** @return 0 with a frame, AVERROR(EAGAIN) if the decoder wants input, AVERROR_EOF at the end */
++static int receive_output(AVCodecContext *avctx, AVFrame *frame)
++{
++    MFDecContext *c = avctx->priv_data;
++
++    for (int changes = 0; changes < 16;) {
++        MFT_OUTPUT_DATA_BUFFER out = { .dwStreamID = c->out_id };
++        IMFMediaBuffer *buffer = NULL;
++        BYTE *data;
++        DWORD status = 0, size = 0;
++        HRESULT hr;
++        int ret;
++
++        if (!c->out_provides_samples) {
++            out.pSample = ff_create_memory_sample(&c->functions, NULL, c->out_info.cbSize, c->out_info.cbAlignment);
++            if (!out.pSample)
++                return AVERROR(ENOMEM);
++        }
++        hr = IMFTransform_ProcessOutput(c->mft, 0, 1, &out, &status);
++        if (out.pEvents)
++            IMFCollection_Release(out.pEvents);
++
++        if (FAILED(hr) || !out.pSample) {
++            if (out.pSample)
++                IMFSample_Release(out.pSample);
++            if (SUCCEEDED(hr) || hr == MF_E_TRANSFORM_NEED_MORE_INPUT)
++                return c->draining ? AVERROR_EOF : AVERROR(EAGAIN);
++            if (hr == MF_E_TRANSFORM_STREAM_CHANGE) {
++                changes++;
++                if ((ret = choose_output(avctx)) < 0)
++                    return ret;
++                continue;
++            }
++            av_log(avctx, AV_LOG_ERROR, "Windows could not decode: %s\n", ff_hr_str(hr));
++            return AVERROR_EXTERNAL;
++        }
++
++        hr = IMFSample_ConvertToContiguousBuffer(out.pSample, &buffer);
++        if (SUCCEEDED(hr))
++            hr = IMFMediaBuffer_Lock(buffer, &data, NULL, &size);
++        if (SUCCEEDED(hr)) {
++            ret = avctx->codec_type == AVMEDIA_TYPE_AUDIO ? output_audio(avctx, frame, data, size)
++                                                          : output_video(avctx, frame, data, size);
++            IMFMediaBuffer_Unlock(buffer);
++            if (ret >= 0)
++                ret = apply_props(avctx, frame, out.pSample);
++        } else {
++            av_log(avctx, AV_LOG_ERROR, "could not read the decoded data: %s\n", ff_hr_str(hr));
++            ret = AVERROR_EXTERNAL;
++        }
++        if (buffer)
++            IMFMediaBuffer_Release(buffer);
++        IMFSample_Release(out.pSample);
++        if (ret == AVERROR(EAGAIN)) // no samples in it
++            continue;
++        return ret;
++    }
++    return AVERROR_EXTERNAL;
++}
++
++static int mf_receive_frame(AVCodecContext *avctx, AVFrame *frame)
++{
++    MFDecContext *c = avctx->priv_data;
++    int ret;
++
++    while (1) {
++        if (c->eof)
++            return AVERROR_EOF;
++        if (c->mft) {
++            ret = receive_output(avctx, frame);
++            if (ret == AVERROR_EOF)
++                c->eof = 1;
++            if (ret != AVERROR(EAGAIN))
++                return ret;
++            if (c->pending) {
++                IMFSample *sample = c->pending;
++                c->pending = NULL;
++                if ((ret = submit(avctx, sample)) < 0)
++                    return ret;
++                if (c->pending) // wants neither input nor output
++                    return AVERROR_EXTERNAL;
++                continue;
++            }
++        }
++
++        ret = ff_decode_get_packet(avctx, c->pkt);
++        if (ret == AVERROR_EOF) {
++            if (!c->mft) {
++                c->eof = 1;
++                return ret;
++            }
++            c->draining = 1;
++            IMFTransform_ProcessMessage(c->mft, MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
++            IMFTransform_ProcessMessage(c->mft, MFT_MESSAGE_COMMAND_DRAIN, 0);
++            continue;
++        }
++        if (ret < 0)
++            return ret;
++        ret = avctx->codec_type == AVMEDIA_TYPE_AUDIO ? send_audio(avctx, c->pkt) : send_video(avctx, c->pkt);
++        av_packet_unref(c->pkt);
++        if (ret < 0)
++            return ret;
++    }
++}
++
++static av_cold void mf_flush(AVCodecContext *avctx)
++{
++    MFDecContext *c = avctx->priv_data;
++
++    if (c->pending)
++        IMFSample_Release(c->pending);
++    c->pending = NULL;
++    if (c->mft) {
++        IMFTransform_ProcessMessage(c->mft, MFT_MESSAGE_COMMAND_FLUSH, 0);
++        IMFTransform_ProcessMessage(c->mft, MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
++    }
++    clear_props(c);
++    if (avctx->codec_type == AVMEDIA_TYPE_VIDEO)
++        ff_osdec_flush(&c->stream);
++    c->fresh    = 1;
++    c->draining = c->eof = 0;
++}
++
++static av_cold int mf_close(AVCodecContext *avctx)
++{
++    MFDecContext *c = avctx->priv_data;
++
++    destroy_mft(c);
++    clear_props(c);
++#if !HAVE_UWP
++    if (c->library)
++        dlclose(c->library);
++    c->library = NULL;
++#endif
++    if (avctx->codec_type == AVMEDIA_TYPE_VIDEO)
++        ff_osdec_uninit(&c->stream);
++    av_freep(&c->config);
++    av_packet_free(&c->pkt);
++    return 0;
++}
++
++/* Windows is not involved until the first packet is decoded. So a caller that only asks for the
++ * properties of a file gets them quickly, and also where Windows cannot decode it. */
++static av_cold int mf_init(AVCodecContext *avctx)
++{
++    MFDecContext *c = avctx->priv_data;
++
++    c->pkt = av_packet_alloc();
++    if (!c->pkt)
++        return AVERROR(ENOMEM);
++    if (!avctx->pkt_timebase.num)
++        avctx->pkt_timebase = MF_TIMEBASE;
++
++    if (avctx->codec_type == AVMEDIA_TYPE_VIDEO)
++        return ff_osdec_init(avctx, &c->stream);
++
++    avctx->sample_fmt = AV_SAMPLE_FMT_FLT;
++    if (avctx->extradata_size > 0)
++        set_config(avctx, avctx->extradata, avctx->extradata_size);
++    return 0;
++}
++
++#if CONFIG_D3D11VA
++static const AVCodecHWConfigInternal *const mf_hw_configs[] = {
++    &(const AVCodecHWConfigInternal) {
++        .public = {
++            .pix_fmt     = AV_PIX_FMT_D3D11,
++            .methods     = AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX,
++            .device_type = AV_HWDEVICE_TYPE_D3D11VA,
++        },
++        .hwaccel = NULL,
++    },
++    NULL
++};
++#define HWCONFIGS .hw_configs = mf_hw_configs,
++#else
++#define HWCONFIGS
++#endif
++
++#define MF_DECODER(MEDIATYPE, NAME, ID, BSFS, CAPS, EXTRA) \
++    static const AVClass ff_ ## NAME ## _mf_decoder_class = {                  \
++        .class_name = #NAME "_mf_dec",                                         \
++        .item_name  = av_default_item_name,                                    \
++        .version    = LIBAVUTIL_VERSION_INT,                                   \
++    };                                                                         \
++    const FFCodec ff_ ## NAME ## _mf_decoder = {                               \
++        .p.name         = #NAME "_mf",                                         \
++        CODEC_LONG_NAME(#ID " via MediaFoundation"),                           \
++        .p.type         = AVMEDIA_TYPE_ ## MEDIATYPE,                          \
++        .p.id           = AV_CODEC_ID_ ## ID,                                  \
++        .p.priv_class   = &ff_ ## NAME ## _mf_decoder_class,                   \
++        .p.wrapper_name = "mediafoundation",                                   \
++        .priv_data_size = sizeof(MFDecContext),                                \
++        .init           = mf_init,                                             \
++        .close          = mf_close,                                            \
++        .flush          = mf_flush,                                            \
++        FF_CODEC_RECEIVE_FRAME_CB(mf_receive_frame),                           \
++        .bsfs           = BSFS,                                                \
++        .p.capabilities = AV_CODEC_CAP_DELAY | AV_CODEC_CAP_DR1 | CAPS,        \
++        .caps_internal  = FF_CODEC_CAP_INIT_CLEANUP |                          \
++                          FF_CODEC_CAP_SETS_PKT_DTS |                          \
++                          FF_CODEC_CAP_SETS_FRAME_PROPS | EXTRA                \
++    };
++
++#define VIDEO_CAPS FF_CODEC_CAP_SKIP_FRAME_FILL_PARAM, HWCONFIGS
++
++#if CONFIG_AAC_MF_DECODER
++MF_DECODER(AUDIO, aac,  AAC,  "aac_adtstoasc",    AV_CODEC_CAP_CHANNEL_CONF, FF_CODEC_CAP_SKIP_FRAME_FILL_PARAM)
++#endif
++#if CONFIG_H264_MF_DECODER
++MF_DECODER(VIDEO, h264, H264, "h264_mp4toannexb", 0, VIDEO_CAPS)
++#endif
++#if CONFIG_HEVC_MF_DECODER
++MF_DECODER(VIDEO, hevc, HEVC, "hevc_mp4toannexb", 0, VIDEO_CAPS)
++#endif
+--- a/libavcodec/osdec_h2645.c
++++ b/libavcodec/osdec_h2645.c
+@@ -0,0 +1,517 @@
++/*
++ * H.264/HEVC stream bookkeeping shared by the decoders that hand pictures to
++ * the operating system (VideoToolbox, Media Foundation)
++ *
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++/*
++ * Nothing in here decodes pictures. It reads the headers: which parameter sets
++ * are in force, in which order pictures are shown, where decoding can start,
++ * and the properties a caller such as ffprobe expects to know without decoding.
++ */
++
++#include "config_components.h"
++
++#include <string.h>
++
++#include "libavutil/common.h"
++#include "libavutil/frame.h"
++#include "libavutil/mem.h"
++#include "libavutil/pixdesc.h"
++
++#include "avcodec.h"
++#include "bsf.h"
++#include "codec_internal.h"
++#include "decode.h"
++#include "golomb.h"
++#include "h264.h"
++#include "h264_parse.h"
++#include "h2645_sei.h"
++#include "hevc/hevc.h"
++#include "hevc/parse.h"
++#include "internal.h"
++#include "osdec_h2645.h"
++
++#if CONFIG_H264_VT_DECODER
++extern const FFCodec ff_h264_vt_decoder;
++#endif
++#if CONFIG_H264_MF_DECODER
++extern const FFCodec ff_h264_mf_decoder;
++#endif
++
++/** 4:2:0 comes out of both systems with interleaved chroma; other formats are only reported. */
++static enum AVPixelFormat output_format(int chroma_format_idc, int depth, enum AVPixelFormat other)
++{
++    if (chroma_format_idc == 1 && depth == 8)
++        return AV_PIX_FMT_NV12;
++    if (chroma_format_idc == 1 && depth == 10)
++        return AV_PIX_FMT_P010;
++    return other;
++}
++
++static enum AVPixelFormat h264_format(const SPS *sps)
++{
++    static const enum AVPixelFormat formats[4][4] = {
++        { AV_PIX_FMT_GRAY8,   AV_PIX_FMT_GRAY9,     AV_PIX_FMT_GRAY10,    AV_PIX_FMT_NONE      },
++        { AV_PIX_FMT_YUV420P, AV_PIX_FMT_YUV420P9,  AV_PIX_FMT_YUV420P10, AV_PIX_FMT_NONE      },
++        { AV_PIX_FMT_YUV422P, AV_PIX_FMT_YUV422P9,  AV_PIX_FMT_YUV422P10, AV_PIX_FMT_NONE      },
++        { AV_PIX_FMT_YUV444P, AV_PIX_FMT_YUV444P9,  AV_PIX_FMT_YUV444P10, AV_PIX_FMT_NONE      },
++    };
++    int depth = av_clip(sps->bit_depth_luma - 8, 0, 3);
++
++    return output_format(sps->chroma_format_idc, sps->bit_depth_luma,
++                         formats[sps->chroma_format_idc & 3][depth]);
++}
++
++/** Size of the decoded picture buffer in frames, table A-1: nothing can be reordered further. */
++static int h264_dpb_frames(const SPS *sps)
++{
++    static const struct { uint8_t level; int mbs; } table[] = {
++        { 10,    396 }, { 11,    900 }, { 13,   2376 }, { 20,   2376 }, { 21,   4752 },
++        { 30,   8100 }, { 31,  18000 }, { 32,  20480 }, { 41,  32768 }, { 42,  34816 },
++        { 50, 110400 }, { 52, 184320 }, { 62, 696320 },
++    };
++    int frame = FFMAX(sps->mb_width * sps->mb_height, 1);
++
++    for (int i = 0; i < FF_ARRAY_ELEMS(table); i++)
++        if (sps->level_idc <= table[i].level)
++            return av_clip(table[i].mbs / frame, FFMAX(sps->ref_frame_count, 1), 16);
++    return 16;
++}
++
++static void set_colors(AVCodecContext *avctx, const H2645VUI *vui)
++{
++    if (vui->video_signal_type_present_flag) {
++        avctx->color_range = vui->video_full_range_flag ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
++        if (vui->colour_description_present_flag) {
++            avctx->color_primaries = vui->colour_primaries;
++            avctx->color_trc       = vui->transfer_characteristics;
++            avctx->colorspace      = vui->matrix_coeffs;
++        }
++    }
++    if (vui->chroma_loc_info_present_flag)
++        avctx->chroma_sample_location = vui->chroma_location;
++    else if (avctx->chroma_sample_location == AVCHROMA_LOC_UNSPECIFIED)
++        avctx->chroma_sample_location = AVCHROMA_LOC_LEFT;
++}
++
++static int apply_h264_sps(AVCodecContext *avctx, OSDecH2645 *s, const SPS *sps)
++{
++    int width  = 16 * sps->mb_width  - (int)(sps->crop_left + sps->crop_right);
++    int height = 16 * sps->mb_height - (int)(sps->crop_top  + sps->crop_bottom);
++    int ret;
++
++    if (width <= 0 || height <= 0)
++        return AVERROR_INVALIDDATA;
++    if ((width != avctx->width || height != avctx->height) &&
++        (ret = ff_set_dimensions(avctx, width, height)) < 0)
++        return ret;
++    avctx->coded_width  = 16 * sps->mb_width;
++    avctx->coded_height = 16 * sps->mb_height;
++    avctx->pix_fmt      = h264_format(sps);
++    avctx->profile      = ff_h264_get_profile(sps);
++    avctx->level        = sps->level_idc;
++    avctx->refs         = sps->ref_frame_count;
++    avctx->bits_per_raw_sample = sps->bit_depth_luma;
++    if (sps->vui.sar.num > 0 && sps->vui.sar.den > 0)
++        ff_set_sar(avctx, sps->vui.sar);
++    set_colors(avctx, &sps->vui);
++
++    s->reorder_known = 1;
++    if (sps->poc_type == 2 || sps->profile_idc == AV_PROFILE_H264_BASELINE) {
++        s->reorder = 0;
++    } else if (sps->bitstream_restriction_flag) {
++        s->reorder = av_clip(sps->num_reorder_frames, 0, 16);
++    } else {
++        s->reorder       = h264_dpb_frames(sps);
++        s->reorder_known = 0;
++    }
++    return 0;
++}
++
++static int apply_hevc_sps(AVCodecContext *avctx, OSDecH2645 *s, const HEVCSPS *sps)
++{
++    const HEVCWindow *w = &sps->output_window;
++    int width  = sps->width  - (int)(w->left_offset + w->right_offset);
++    int height = sps->height - (int)(w->top_offset  + w->bottom_offset);
++    int ret;
++
++    if (width <= 0 || height <= 0)
++        return AVERROR_INVALIDDATA;
++    if ((width != avctx->width || height != avctx->height) &&
++        (ret = ff_set_dimensions(avctx, width, height)) < 0)
++        return ret;
++    avctx->coded_width  = sps->width;
++    avctx->coded_height = sps->height;
++    avctx->pix_fmt      = output_format(sps->chroma_format_idc, sps->bit_depth, sps->pix_fmt);
++    avctx->profile      = sps->ptl.general_ptl.profile_idc;
++    avctx->level        = sps->ptl.general_ptl.level_idc;
++    avctx->bits_per_raw_sample = sps->bit_depth;
++    if (sps->vui.common.sar.num > 0 && sps->vui.common.sar.den > 0)
++        ff_set_sar(avctx, sps->vui.common.sar);
++    set_colors(avctx, &sps->vui.common);
++    if (s->sei.common.alternative_transfer.present &&
++        av_color_transfer_name(s->sei.common.alternative_transfer.preferred_transfer_characteristics) &&
++        s->sei.common.alternative_transfer.preferred_transfer_characteristics != AVCOL_TRC_UNSPECIFIED)
++        avctx->color_trc = s->sei.common.alternative_transfer.preferred_transfer_characteristics;
++
++    s->reorder       = sps->temporal_layer[FFMAX(sps->max_sub_layers, 1) - 1].num_reorder_pics;
++    s->reorder_known = 1;
++    return 0;
++}
++
++static int store_nal(OSDecH2645 *s, OSDecNAL *table, int max, int id, int parent, const H2645NAL *nal)
++{
++    uint8_t *data;
++
++    if (id < 0 || id >= max)
++        return AVERROR_INVALIDDATA;
++    if (table[id].size == nal->raw_size && table[id].parent == parent &&
++        !memcmp(table[id].data, nal->raw_data, nal->raw_size))
++        return 0;
++    data = av_memdup(nal->raw_data, nal->raw_size);
++    if (!data)
++        return AVERROR(ENOMEM);
++    av_free(table[id].data);
++    table[id]     = (OSDecNAL){ data, nal->raw_size, parent };
++    s->ps_changed = 1;
++    return 0;
++}
++
++static int h264_parameter_set(AVCodecContext *avctx, OSDecH2645 *s, H2645NAL *nal)
++{
++    GetBitContext gb = nal->gb;
++    int id, ret;
++
++    if (nal->type == H264_NAL_SPS) {
++        if ((ret = ff_h264_decode_seq_parameter_set(&nal->gb, avctx, &s->h264, 0)) < 0)
++            return ret;
++        skip_bits(&gb, 24); // profile, constraints, level
++        id = get_ue_golomb(&gb);
++        return store_nal(s, s->sps, OSDEC_MAX_SPS, id, 0, nal);
++    }
++    if ((ret = ff_h264_decode_picture_parameter_set(&nal->gb, avctx, &s->h264, nal->size_bits)) < 0)
++        return ret;
++    id = get_ue_golomb(&gb);
++    return store_nal(s, s->pps, OSDEC_MAX_PPS, id, get_ue_golomb(&gb), nal);
++}
++
++static int hevc_parameter_set(AVCodecContext *avctx, OSDecH2645 *s, H2645NAL *nal)
++{
++    GetBitContext gb = nal->gb;
++    const int size = get_bits_bytesize(&nal->gb, 1);
++    int id, ret;
++
++    switch (nal->type) {
++    case HEVC_NAL_VPS:
++        if ((ret = ff_hevc_decode_nal_vps(&nal->gb, avctx, &s->hevc)) < 0)
++            return ret;
++        return store_nal(s, s->vps, OSDEC_MAX_VPS, get_bits(&gb, 4), 0, nal);
++    case HEVC_NAL_SPS:
++        ret = ff_hevc_decode_nal_sps(&nal->gb, avctx, &s->hevc, nal->nuh_layer_id, 1);
++        if (ret < 0)
++            return ret;
++        // The id comes after the variable-length profile block, so ask the parsed sets.
++        for (id = 0; id < HEVC_MAX_SPS_COUNT; id++) {
++            const HEVCSPS *sps = s->hevc.sps_list[id];
++            if (sps && sps->data_size == size && !memcmp(sps->data, nal->data, size))
++                return store_nal(s, s->sps, OSDEC_MAX_SPS, id, sps->vps_id, nal);
++        }
++        return AVERROR_INVALIDDATA;
++    default:
++        if ((ret = ff_hevc_decode_nal_pps(&nal->gb, avctx, &s->hevc)) < 0)
++            return ret;
++        id = get_ue_golomb(&gb);
++        return store_nal(s, s->pps, OSDEC_MAX_PPS, id, get_ue_golomb(&gb), nal);
++    }
++}
++
++/** HDR metadata, so that tone mapping knows how bright the picture gets. */
++static int hevc_sei(AVCodecContext *avctx, OSDecH2645 *s, H2645NAL *nal)
++{
++    H2645SEI *c = &s->sei.common;
++
++    if (ff_hevc_decode_nal_sei(&nal->gb, avctx, &s->sei, &s->hevc, nal->type) < 0)
++        return 0;
++    if ((c->mastering_display.present && memcmp(&c->mastering_display, &s->mastering, sizeof(s->mastering))) ||
++        (c->content_light.present     && memcmp(&c->content_light,     &s->light,     sizeof(s->light)))) {
++        if (c->mastering_display.present)
++            s->mastering = c->mastering_display;
++        if (c->content_light.present)
++            s->light = c->content_light;
++        av_frame_side_data_remove(&avctx->decoded_side_data, &avctx->nb_decoded_side_data,
++                                  AV_FRAME_DATA_MASTERING_DISPLAY_METADATA);
++        av_frame_side_data_remove(&avctx->decoded_side_data, &avctx->nb_decoded_side_data,
++                                  AV_FRAME_DATA_CONTENT_LIGHT_LEVEL);
++        c->mastering_display = s->mastering;
++        c->content_light     = s->light;
++        return ff_h2645_sei_to_context(avctx, c);
++    }
++    return 0;
++}
++
++int ff_osdec_is_slice(enum AVCodecID codec_id, const H2645NAL *nal)
++{
++    if (codec_id == AV_CODEC_ID_H264)
++        return nal->type >= H264_NAL_SLICE && nal->type <= H264_NAL_IDR_SLICE;
++    return nal->type < HEVC_NAL_VPS && !nal->nuh_layer_id;
++}
++
++/** Store the parameter sets among the NAL units of s->pkt. @return the first slice, if any */
++static const H2645NAL *read_headers(AVCodecContext *avctx, OSDecH2645 *s)
++{
++    const H2645NAL *slice = NULL;
++
++    if (avctx->codec_id == AV_CODEC_ID_HEVC)
++        ff_hevc_reset_sei(&s->sei);
++
++    for (int i = 0; i < s->pkt.nb_nals; i++) {
++        H2645NAL *nal = &s->pkt.nals[i];
++
++        if (ff_osdec_is_slice(avctx->codec_id, nal)) {
++            if (!slice)
++                slice = nal;
++        } else if (avctx->codec_id == AV_CODEC_ID_H264) {
++            if (nal->type == H264_NAL_SPS || nal->type == H264_NAL_PPS)
++                h264_parameter_set(avctx, s, nal);
++        } else if (!nal->nuh_layer_id) {
++            switch (nal->type) {
++            case HEVC_NAL_VPS:
++            case HEVC_NAL_SPS:
++            case HEVC_NAL_PPS:
++                hevc_parameter_set(avctx, s, nal);
++                break;
++            case HEVC_NAL_SEI_PREFIX:
++                hevc_sei(avctx, s, nal);
++                break;
++            }
++        }
++    }
++    return slice;
++}
++
++static int apply_sps(AVCodecContext *avctx, OSDecH2645 *s, int id)
++{
++    int ret = AVERROR_INVALIDDATA;
++
++    if (id < 0 || id >= OSDEC_MAX_SPS)
++        return ret;
++    if (avctx->codec_id == AV_CODEC_ID_H264) {
++        if (s->h264.sps_list[id])
++            ret = apply_h264_sps(avctx, s, s->h264.sps_list[id]);
++    } else if (id < HEVC_MAX_SPS_COUNT && s->hevc.sps_list[id]) {
++        ret = apply_hevc_sps(avctx, s, s->hevc.sps_list[id]);
++    }
++    if (ret < 0)
++        return ret;
++    if (s->active_sps != id) {
++        s->active_sps = id;
++        s->ps_changed = 1;
++    }
++    s->reorder          = FFMAX(s->reorder, s->observed_reorder);
++    avctx->has_b_frames = s->reorder_known ? s->reorder : s->observed_reorder;
++    return 0;
++}
++
++int ff_osdec_init(AVCodecContext *avctx, OSDecH2645 *s)
++{
++    const AVCodecParameters *par = avctx->internal->bsf ? avctx->internal->bsf->par_out : NULL;
++    const uint8_t *extradata = par ? par->extradata      : avctx->extradata;
++    int extradata_size       = par ? par->extradata_size : avctx->extradata_size;
++
++    s->active_sps = -1;
++    s->need_key   = 1;
++    s->sei.common.unregistered.x264_build = -1;
++
++    s->parser       = av_parser_init(avctx->codec_id);
++    s->parser_avctx = avcodec_alloc_context3(NULL);
++    if (!s->parser || !s->parser_avctx)
++        return AVERROR(ENOMEM);
++    s->parser->flags |= PARSER_FLAG_COMPLETE_FRAMES;
++    s->parser_avctx->codec_id   = avctx->codec_id;
++    s->parser_avctx->codec_type = AVMEDIA_TYPE_VIDEO;
++
++    if (extradata_size > 0) {
++        s->parser_avctx->extradata = av_mallocz(extradata_size + AV_INPUT_BUFFER_PADDING_SIZE);
++        if (!s->parser_avctx->extradata)
++            return AVERROR(ENOMEM);
++        memcpy(s->parser_avctx->extradata, extradata, extradata_size);
++        s->parser_avctx->extradata_size = extradata_size;
++
++        // A broken header is not fatal: the packets may bring their own.
++        if (ff_h2645_packet_split(&s->pkt, s->parser_avctx->extradata, extradata_size, avctx, 0,
++                                  avctx->codec_id, H2645_FLAG_SMALL_PADDING) >= 0) {
++            read_headers(avctx, s);
++            for (int i = 0; i < OSDEC_MAX_SPS; i++) {
++                if (s->sps[i].data) {
++                    apply_sps(avctx, s, i);
++                    break;
++                }
++            }
++        }
++    }
++    return 0;
++}
++
++/** Learn how far the pictures are really reordered, for streams that do not say. */
++static void observe_order(OSDecH2645 *s, int64_t order)
++{
++    int later = 0;
++
++    for (unsigned i = 0; i < FFMIN(s->nb_history, OSDEC_POC_HISTORY); i++)
++        later += s->history[i] > order;
++    s->history[s->nb_history++ % OSDEC_POC_HISTORY] = order;
++    s->observed_reorder = FFMAX(s->observed_reorder, FFMIN(later, 16));
++}
++
++int ff_osdec_parse(AVCodecContext *avctx, OSDecH2645 *s, const AVPacket *pkt, OSDecPicture *pic)
++{
++    const int is_h264 = avctx->codec_id == AV_CODEC_ID_H264;
++    const H2645NAL *slice;
++    GetBitContext gb;
++    uint8_t *out;
++    int out_size, ret, sps_id, idr, leading, first_slices = 0;
++    unsigned pps_id;
++
++    memset(pic, 0, sizeof(*pic));
++    ret = ff_h2645_packet_split(&s->pkt, pkt->data, pkt->size, avctx, 0, avctx->codec_id,
++                                H2645_FLAG_SMALL_PADDING);
++    if (ret < 0)
++        return ret;
++    slice = read_headers(avctx, s);
++    if (!slice)
++        return AVERROR_INVALIDDATA;
++
++    gb = slice->gb;
++    if (is_h264) {
++        get_ue_golomb_long(&gb); // first_mb_in_slice
++        get_ue_golomb_31(&gb);   // slice_type
++        pps_id = get_ue_golomb(&gb);
++        idr    = slice->type == H264_NAL_IDR_SLICE;
++        sps_id = pps_id < MAX_PPS_COUNT && s->h264.pps_list[pps_id] ? s->h264.pps_list[pps_id]->sps_id : -1;
++    } else {
++        skip_bits1(&gb);         // first_slice_segment_in_pic_flag
++        if (slice->type >= HEVC_NAL_BLA_W_LP && slice->type <= HEVC_NAL_RSV_IRAP_VCL23)
++            skip_bits1(&gb);     // no_output_of_prior_pics_flag
++        pps_id = get_ue_golomb(&gb);
++        // Pictures before these ones in output order can no longer refer to earlier ones.
++        idr    = slice->type >= HEVC_NAL_BLA_W_LP && slice->type <= HEVC_NAL_IDR_N_LP;
++        sps_id = pps_id < HEVC_MAX_PPS_COUNT && s->hevc.pps_list[pps_id] ? s->hevc.pps_list[pps_id]->sps_id : -1;
++    }
++    if (sps_id < 0) {
++        av_log(avctx, AV_LOG_VERBOSE, "picture refers to a missing parameter set\n");
++        return AVERROR_INVALIDDATA;
++    }
++
++    av_parser_parse2(s->parser, s->parser_avctx, &out, &out_size, pkt->data, pkt->size,
++                     pkt->pts, pkt->dts, pkt->pos);
++
++    pic->pict_type = s->parser->pict_type;
++    if (s->parser->picture_structure == AV_PICTURE_STRUCTURE_TOP_FIELD ||
++        s->parser->picture_structure == AV_PICTURE_STRUCTURE_BOTTOM_FIELD) {
++        pic->interlaced      = 1;
++        pic->top_field_first = s->parser->picture_structure == AV_PICTURE_STRUCTURE_TOP_FIELD;
++        if (is_h264) {
++            // Some containers keep both fields in one packet.
++            for (int i = 0; i < s->pkt.nb_nals; i++) {
++                gb = s->pkt.nals[i].gb;
++                if (ff_osdec_is_slice(avctx->codec_id, &s->pkt.nals[i]) &&
++                    (&s->pkt.nals[i] == slice || !get_ue_golomb_long(&gb)))
++                    first_slices++;
++            }
++            if (first_slices < 2)
++                pic->field = s->parser->picture_structure;
++        }
++    } else if (is_h264 && !s->h264.sps_list[sps_id]->frame_mbs_only_flag) {
++        const SPS *sps = s->h264.sps_list[sps_id];
++        pic->interlaced      = sps->mb_aff ||
++                               (sps->pic_struct_present_flag && s->parser->field_order > AV_FIELD_PROGRESSIVE);
++        pic->top_field_first = s->parser->field_order != AV_FIELD_BB;
++    }
++
++    if (idr || s->need_key)
++        s->epoch++;
++    pic->order = s->epoch * (INT64_C(1) << 32) + s->parser->output_picture_number;
++    pic->key   = idr || s->parser->key_frame == 1 || (pkt->flags & AV_PKT_FLAG_KEY);
++
++    if (s->need_key) {
++        if (!pic->key) {
++            pic->drop = 1;
++        } else {
++            s->need_key     = 0;
++            s->skip_leading = !idr;
++            s->key_order    = pic->order;
++            s->nb_history   = 0;
++        }
++    } else if (idr) {
++        s->skip_leading = 0;
++        s->nb_history   = 0;
++    }
++
++    // Pictures shown before the first key frame lean on ones from before it.
++    leading = is_h264 ? pic->order < s->key_order
++                      : slice->type == HEVC_NAL_RASL_N || slice->type == HEVC_NAL_RASL_R;
++    if (!is_h264 && slice->type == HEVC_NAL_CRA_NUT && pic->order != s->key_order)
++        s->skip_leading = 0;
++    if (s->skip_leading && leading)
++        pic->drop = 1;
++
++    if (!pic->field || pic->field == AV_PICTURE_STRUCTURE_TOP_FIELD)
++        observe_order(s, pic->order);
++    return apply_sps(avctx, s, sps_id);
++}
++
++void ff_osdec_flush(OSDecH2645 *s)
++{
++    s->need_key   = 1;
++    s->nb_history = 0;
++}
++
++void ff_osdec_uninit(OSDecH2645 *s)
++{
++    ff_h2645_packet_uninit(&s->pkt);
++    for (int i = 0; i < OSDEC_MAX_VPS; i++)
++        av_freep(&s->vps[i].data);
++    for (int i = 0; i < OSDEC_MAX_SPS; i++)
++        av_freep(&s->sps[i].data);
++    for (int i = 0; i < OSDEC_MAX_PPS; i++)
++        av_freep(&s->pps[i].data);
++    ff_h264_ps_uninit(&s->h264);
++    ff_hevc_ps_uninit(&s->hevc);
++    ff_hevc_reset_sei(&s->sei);
++    av_parser_close(s->parser);
++    s->parser = NULL;
++    avcodec_free_context(&s->parser_avctx);
++}
++
++/** Whether has_b_frames comes from the stream and not from watching pictures go by. */
++int avpriv_osdec_reorder_known(AVCodecContext *avctx)
++{
++    // These decoders start their private data with { AVClass *, OSDecH2645 }.
++    const struct { const AVClass *av_class; OSDecH2645 stream; } *priv = avctx->priv_data;
++
++#if CONFIG_H264_VT_DECODER
++    if (priv && avctx->codec == &ff_h264_vt_decoder.p)
++        return priv->stream.reorder_known;
++#endif
++#if CONFIG_H264_MF_DECODER
++    if (priv && avctx->codec == &ff_h264_mf_decoder.p)
++        return priv->stream.reorder_known;
++#endif
++    return 0;
++}
+--- a/libavcodec/osdec_h2645.h
++++ b/libavcodec/osdec_h2645.h
+@@ -0,0 +1,112 @@
++/*
++ * H.264/HEVC stream bookkeeping shared by the decoders that hand pictures to
++ * the operating system (VideoToolbox, Media Foundation)
++ *
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++#ifndef AVCODEC_OSDEC_H2645_H
++#define AVCODEC_OSDEC_H2645_H
++
++#include <stdint.h>
++
++#include "avcodec.h"
++#include "h2645_parse.h"
++#include "h264_ps.h"
++#include "hevc/ps.h"
++#include "hevc/sei.h"
++#include "packet.h"
++
++#define OSDEC_MAX_VPS 16
++#define OSDEC_MAX_SPS 32
++#define OSDEC_MAX_PPS 256
++#define OSDEC_POC_HISTORY 32
++
++/** One parameter set as it appears in the stream: NAL header included, still escaped. */
++typedef struct OSDecNAL {
++    uint8_t *data;
++    int      size;
++    int      parent; ///< id of the SPS (for a PPS) or VPS (for an SPS) it refers to
++} OSDecNAL;
++
++/** What the packet given to ff_osdec_parse() holds. */
++typedef struct OSDecPicture {
++    int64_t order;        ///< output order: smaller is shown earlier
++    int     key;          ///< decoding can start here
++    int     drop;         ///< refers to pictures that were never decoded
++    int     field;        ///< 0: whole frame, otherwise only an AV_PICTURE_STRUCTURE_*_FIELD
++    int     interlaced;
++    int     top_field_first;
++    enum AVPictureType pict_type;
++} OSDecPicture;
++
++typedef struct OSDecH2645 {
++    H2645Packet pkt;      ///< NAL units of the last parsed packet
++
++    OSDecNAL vps[OSDEC_MAX_VPS];
++    OSDecNAL sps[OSDEC_MAX_SPS];
++    OSDecNAL pps[OSDEC_MAX_PPS];
++    int      active_sps;  ///< id of the SPS of the last parsed picture, or -1
++    int      ps_changed;  ///< a parameter set was added or replaced; reset by the user
++
++    int      reorder;       ///< how many pictures the output order may lag behind
++    int      reorder_known; ///< the stream says so itself
++
++    // internal
++    H264ParamSets h264;
++    HEVCParamSets hevc;
++    HEVCSEI       sei;
++    H2645SEIMasteringDisplay mastering;
++    H2645SEIContentLight     light;
++
++    AVCodecParserContext *parser;
++    AVCodecContext       *parser_avctx;
++
++    int      need_key;
++    int      skip_leading;
++    int64_t  key_order;
++    int64_t  epoch;
++    int64_t  history[OSDEC_POC_HISTORY];
++    unsigned nb_history;
++    int      observed_reorder;
++} OSDecH2645;
++
++/**
++ * Prepare the state and fill in the stream properties found in the extradata.
++ * To be called from the init callback; the extradata is taken from the output
++ * of the decoder's own bitstream filter.
++ */
++int ff_osdec_init(AVCodecContext *avctx, OSDecH2645 *s);
++
++/**
++ * Split a packet (Annex B), store its parameter sets, update the stream
++ * properties in avctx and describe the picture.
++ *
++ * @return 0 on success, a negative error code if there is no usable picture
++ */
++int ff_osdec_parse(AVCodecContext *avctx, OSDecH2645 *s, const AVPacket *pkt,
++                   OSDecPicture *pic);
++
++/** Whether a NAL unit belongs to the base layer picture itself. */
++int ff_osdec_is_slice(enum AVCodecID codec_id, const H2645NAL *nal);
++
++/** The next packet does not continue the previous ones. */
++void ff_osdec_flush(OSDecH2645 *s);
++
++void ff_osdec_uninit(OSDecH2645 *s);
++
++#endif /* AVCODEC_OSDEC_H2645_H */
+--- a/libavcodec/videotoolboxdec.c
++++ b/libavcodec/videotoolboxdec.c
+@@ -0,0 +1,587 @@
++/*
++ * H.264 and HEVC decoding through VideoToolbox, without FFmpeg decoding anything itself
++ *
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++/*
++ * Unlike the videotoolbox hwaccels, which need FFmpeg's own decoders around
++ * them, this hands whole pictures to macOS. VideoToolbox returns them in
++ * decoding order, so they are put into display order here.
++ */
++
++#include <pthread.h>
++
++#include <CoreMedia/CoreMedia.h>
++#include <CoreVideo/CoreVideo.h>
++#include <VideoToolbox/VideoToolbox.h>
++
++#include "config_components.h"
++
++#include "libavutil/hwcontext_videotoolbox.h"
++#include "libavutil/imgutils.h"
++#include "libavutil/intreadwrite.h"
++#include "libavutil/mem.h"
++#include "libavutil/pixdesc.h"
++
++#include "avcodec.h"
++#include "codec_internal.h"
++#include "decode.h"
++#include "internal.h"
++#include "osdec_h2645.h"
++
++/// pictures given to VideoToolbox beyond those needed for reordering, to keep the chip busy
++#define ASYNC_DEPTH 3
++#define MAX_PICTURES (16 + ASYNC_DEPTH + 1)
++
++typedef struct VTPicture {
++    int             used;
++    int             done;    ///< guarded by the mutex, like the two below
++    OSStatus        status;
++    CVPixelBufferRef image;
++    OSDecPicture    info;
++    AVPacket       *props;   ///< properties of the packet, no data
++} VTPicture;
++
++typedef struct VTDecContext {
++    const AVClass *av_class;
++    OSDecH2645 stream;       ///< must be second, see avpriv_osdec_reorder_known()
++
++    CMVideoFormatDescriptionRef format;
++    VTDecompressionSessionRef   session;
++    enum AVPixelFormat pix_fmt; ///< of the session
++
++    pthread_mutex_t mutex;
++    pthread_cond_t  cond;
++    int             sync_ready;
++
++    VTPicture pictures[MAX_PICTURES];
++    int       nb_pictures;
++
++    AVPacket    *pkt;
++    uint8_t     *sample;     ///< the picture being put together, NAL units with 4-byte lengths
++    unsigned     sample_alloc;
++    int          sample_size;
++    int          half_picture; ///< the field sample holds alone, or 0
++    OSDecPicture half_info;
++    AVPacket    *half_props;
++    int          eof;
++} VTDecContext;
++
++static void output_callback(void *opaque, void *source, OSStatus status, VTDecodeInfoFlags flags,
++                            CVImageBufferRef image, CMTime pts, CMTime duration)
++{
++    VTDecContext *c = opaque;
++    VTPicture *p    = source;
++
++    pthread_mutex_lock(&c->mutex);
++    p->status = status;
++    p->image  = image ? (CVPixelBufferRef)CFRetain(image) : NULL;
++    p->done   = 1;
++    pthread_cond_signal(&c->cond);
++    pthread_mutex_unlock(&c->mutex);
++}
++
++static void wait_for(VTDecContext *c, VTPicture *p)
++{
++    pthread_mutex_lock(&c->mutex);
++    while (!p->done)
++        pthread_cond_wait(&c->cond, &c->mutex);
++    pthread_mutex_unlock(&c->mutex);
++}
++
++static void release_picture(VTDecContext *c, VTPicture *p)
++{
++    if (!p->used)
++        return;
++    wait_for(c, p);
++    if (p->image)
++        CFRelease(p->image);
++    av_packet_free(&p->props);
++    memset(p, 0, sizeof(*p));
++    c->nb_pictures--;
++}
++
++static void close_session(VTDecContext *c)
++{
++    if (c->session) {
++        // Afterwards no callback is outstanding and every picture is done.
++        VTDecompressionSessionWaitForAsynchronousFrames(c->session);
++        VTDecompressionSessionInvalidate(c->session);
++        CFRelease(c->session);
++        c->session = NULL;
++    }
++}
++
++/** Describe the stream to macOS from the parameter sets in force. */
++static int create_format(AVCodecContext *avctx, CMVideoFormatDescriptionRef *format)
++{
++    VTDecContext *c = avctx->priv_data;
++    OSDecH2645 *s   = &c->stream;
++    const uint8_t *data[2 + OSDEC_MAX_PPS];
++    size_t size[2 + OSDEC_MAX_PPS];
++    const OSDecNAL *sps = &s->sps[s->active_sps];
++    size_t nb = 0;
++    OSStatus status;
++
++#define ADD(nal) do { data[nb] = (nal)->data; size[nb++] = (nal)->size; } while (0)
++    if (!sps->data)
++        return AVERROR_INVALIDDATA;
++    if (avctx->codec_id == AV_CODEC_ID_HEVC) {
++        if (sps->parent < 0 || sps->parent >= OSDEC_MAX_VPS || !s->vps[sps->parent].data)
++            return AVERROR_INVALIDDATA;
++        ADD(&s->vps[sps->parent]);
++    }
++    ADD(sps);
++    for (int i = 0; i < OSDEC_MAX_PPS; i++)
++        if (s->pps[i].data && s->pps[i].parent == s->active_sps)
++            ADD(&s->pps[i]);
++
++    if (avctx->codec_id == AV_CODEC_ID_HEVC)
++        status = CMVideoFormatDescriptionCreateFromHEVCParameterSets(kCFAllocatorDefault, nb, data, size, 4,
++                                                                     NULL, format);
++    else
++        status = CMVideoFormatDescriptionCreateFromH264ParameterSets(kCFAllocatorDefault, nb, data, size, 4,
++                                                                     format);
++    if (status) {
++        av_log(avctx, AV_LOG_ERROR, "macOS does not accept the stream headers: %d\n", (int)status);
++        return AVERROR_INVALIDDATA;
++    }
++    return 0;
++}
++
++static enum AVPixelFormat session_format(enum AVPixelFormat fmt)
++{
++    const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(fmt);
++    int ten;
++
++    if (!desc)
++        return AV_PIX_FMT_NONE;
++    if (fmt == AV_PIX_FMT_NV12 || fmt == AV_PIX_FMT_P010)
++        return fmt;
++    ten = desc->comp[0].depth > 8;
++    if (desc->nb_components < 3 || !desc->log2_chroma_w)
++        return desc->nb_components < 3 ? (ten ? AV_PIX_FMT_P010 : AV_PIX_FMT_NV12)
++                                       : (ten ? AV_PIX_FMT_P410 : AV_PIX_FMT_NV24);
++    if (!desc->log2_chroma_h)
++        return ten ? AV_PIX_FMT_P210 : AV_PIX_FMT_NV16;
++    return ten ? AV_PIX_FMT_P010 : AV_PIX_FMT_NV12;
++}
++
++static int create_session(AVCodecContext *avctx)
++{
++    VTDecContext *c = avctx->priv_data;
++    const VTDecompressionOutputCallbackRecord callback = { output_callback, c };
++    CFMutableDictionaryRef attrs, spec;
++    CFDictionaryRef empty;
++    CFNumberRef number;
++    OSStatus status;
++    int32_t cv_format;
++
++    c->pix_fmt = session_format(avctx->pix_fmt);
++    cv_format  = av_map_videotoolbox_format_from_pixfmt2(c->pix_fmt, avctx->color_range == AVCOL_RANGE_JPEG);
++    if (!cv_format) {
++        av_log(avctx, AV_LOG_ERROR, "no macOS format for %s\n", av_get_pix_fmt_name(avctx->pix_fmt));
++        return AVERROR_PATCHWELCOME;
++    }
++
++    attrs  = CFDictionaryCreateMutable(kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks,
++                                       &kCFTypeDictionaryValueCallBacks);
++    spec   = CFDictionaryCreateMutable(kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks,
++                                       &kCFTypeDictionaryValueCallBacks);
++    empty  = CFDictionaryCreate(kCFAllocatorDefault, NULL, NULL, 0, &kCFTypeDictionaryKeyCallBacks,
++                                &kCFTypeDictionaryValueCallBacks);
++    number = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &cv_format);
++    if (!attrs || !spec || !empty || !number) {
++        status = kCMFormatDescriptionError_AllocationFailed;
++    } else {
++        CFDictionarySetValue(attrs, kCVPixelBufferPixelFormatTypeKey, number);
++        CFDictionarySetValue(attrs, kCVPixelBufferIOSurfacePropertiesKey, empty);
++        // The chip if it can, otherwise the decoder macOS runs on the processor.
++        CFDictionarySetValue(spec, kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder, kCFBooleanTrue);
++        status = VTDecompressionSessionCreate(kCFAllocatorDefault, c->format, spec, attrs, &callback, &c->session);
++    }
++    if (attrs)  CFRelease(attrs);
++    if (spec)   CFRelease(spec);
++    if (empty)  CFRelease(empty);
++    if (number) CFRelease(number);
++
++    if (status) {
++        c->session = NULL;
++        av_log(avctx, AV_LOG_ERROR, "macOS cannot decode this %s stream (%s, %dx%d): %d\n",
++               avcodec_get_name(avctx->codec_id), av_get_pix_fmt_name(avctx->pix_fmt),
++               avctx->width, avctx->height, (int)status);
++        return AVERROR_DECODER_NOT_FOUND;
++    }
++    return 0;
++}
++
++/** Make the session match the parameter sets. */
++static int prepare_session(AVCodecContext *avctx)
++{
++    VTDecContext *c = avctx->priv_data;
++    CMVideoFormatDescriptionRef format = NULL;
++    int ret;
++
++    if (c->format && !c->stream.ps_changed)
++        return c->session ? 0 : create_session(avctx);
++
++    if ((ret = create_format(avctx, &format)) < 0)
++        return ret;
++    if (c->session && (c->pix_fmt != session_format(avctx->pix_fmt) ||
++                       !VTDecompressionSessionCanAcceptFormatDescription(c->session, format)))
++        close_session(c);
++    if (c->format)
++        CFRelease(c->format);
++    c->format = format;
++    c->stream.ps_changed = 0;
++    return c->session ? 0 : create_session(avctx);
++}
++
++/** Add the slices of the last parsed packet to c->sample. */
++static int append_slices(AVCodecContext *avctx)
++{
++    VTDecContext *c      = avctx->priv_data;
++    const H2645Packet *p = &c->stream.pkt;
++    int64_t size         = c->sample_size;
++    uint8_t *sample;
++
++    for (int i = 0; i < p->nb_nals; i++)
++        if (ff_osdec_is_slice(avctx->codec_id, &p->nals[i]))
++            size += 4 + p->nals[i].raw_size;
++    if (size > INT_MAX)
++        return AVERROR_INVALIDDATA;
++    sample = av_fast_realloc(c->sample, &c->sample_alloc, size);
++    if (!sample)
++        return AVERROR(ENOMEM);
++    c->sample = sample;
++    for (int i = 0; i < p->nb_nals; i++) {
++        const H2645NAL *nal = &p->nals[i];
++        if (!ff_osdec_is_slice(avctx->codec_id, nal))
++            continue;
++        AV_WB32(c->sample + c->sample_size, nal->raw_size);
++        memcpy(c->sample + c->sample_size + 4, nal->raw_data, nal->raw_size);
++        c->sample_size += 4 + nal->raw_size;
++    }
++    return 0;
++}
++
++static OSStatus decode_sample(VTDecContext *c, VTPicture *p)
++{
++    CMBlockBufferRef block = NULL;
++    CMSampleBufferRef sample = NULL;
++    const size_t size = c->sample_size;
++    OSStatus status;
++
++    // Without a memory block CoreMedia allocates one that it frees once it is done.
++    status = CMBlockBufferCreateWithMemoryBlock(kCFAllocatorDefault, NULL, size, kCFAllocatorDefault, NULL,
++                                                0, size, kCMBlockBufferAssureMemoryNowFlag, &block);
++    if (!status)
++        status = CMBlockBufferReplaceDataBytes(c->sample, block, 0, size);
++    if (!status)
++        status = CMSampleBufferCreate(kCFAllocatorDefault, block, TRUE, NULL, NULL, c->format,
++                                      1, 0, NULL, 1, &size, &sample);
++    if (!status)
++        status = VTDecompressionSessionDecodeFrame(c->session, sample,
++                                                   kVTDecodeFrame_EnableAsynchronousDecompression, p, NULL);
++    if (sample)
++        CFRelease(sample);
++    if (block)
++        CFRelease(block);
++    return status;
++}
++
++/** Hand c->sample to macOS. Takes over props. */
++static int submit_sample(AVCodecContext *avctx, const OSDecPicture *info, AVPacket *props)
++{
++    VTDecContext *c = avctx->priv_data;
++    VTPicture *p    = NULL;
++    OSStatus status;
++    int ret;
++
++    if ((ret = prepare_session(avctx)) < 0)
++        goto fail;
++
++    for (int i = 0; i < MAX_PICTURES && !p; i++)
++        if (!c->pictures[i].used)
++            p = &c->pictures[i];
++    if (!p) {
++        ret = AVERROR_BUG;
++        goto fail;
++    }
++    *p = (VTPicture){ .used = 1, .info = *info, .props = props };
++    c->nb_pictures++;
++
++    status = decode_sample(c, p);
++    if (status == kVTInvalidSessionErr || status == kVTVideoDecoderMalfunctionErr) {
++        // Happens when the graphics chip was reset or the computer slept.
++        close_session(c);
++        if ((ret = create_session(avctx)) >= 0)
++            status = decode_sample(c, p);
++    }
++    if (status) {
++        // The callback is usually not called in this case, but it must not come later either.
++        if (c->session)
++            VTDecompressionSessionWaitForAsynchronousFrames(c->session);
++        p->done = 1;
++        release_picture(c, p);
++        av_log(avctx, AV_LOG_ERROR, "macOS refused a picture: %d\n", (int)status);
++        ret = AVERROR_EXTERNAL;
++    }
++    c->sample_size = 0;
++    return FFMIN(ret, 0);
++
++fail:
++    av_packet_free(&props);
++    c->sample_size = 0;
++    return ret;
++}
++
++static int submit_half(AVCodecContext *avctx)
++{
++    VTDecContext *c = avctx->priv_data;
++    AVPacket *props = c->half_props;
++
++    c->half_props   = NULL;
++    c->half_picture = 0;
++    return submit_sample(avctx, &c->half_info, props);
++}
++
++static int send_packet(AVCodecContext *avctx, AVPacket *pkt)
++{
++    VTDecContext *c = avctx->priv_data;
++    OSDecPicture info;
++    AVPacket *props;
++    int ret;
++
++    if ((ret = ff_osdec_parse(avctx, &c->stream, pkt, &info)) < 0)
++        return avctx->skip_frame >= AVDISCARD_ALL ? 0 : ret;
++    if (info.drop || avctx->skip_frame >= AVDISCARD_ALL ||
++        (avctx->skip_frame >= AVDISCARD_NONKEY && !info.key))
++        return 0;
++
++    if (c->half_picture) {
++        // macOS wants both fields of a picture at once.
++        if (info.field && info.field != c->half_picture) {
++            if ((ret = append_slices(avctx)) < 0)
++                return ret;
++            return submit_half(avctx);
++        }
++        if ((ret = submit_half(avctx)) < 0)
++            return ret;
++    }
++
++    props = av_packet_alloc();
++    if (!props)
++        return AVERROR(ENOMEM);
++    if ((ret = av_packet_copy_props(props, pkt)) < 0 || (ret = append_slices(avctx)) < 0) {
++        av_packet_free(&props);
++        return ret;
++    }
++    if (info.field) {
++        c->half_picture = info.field;
++        c->half_info    = info;
++        c->half_props   = props;
++        return 0;
++    }
++    return submit_sample(avctx, &info, props);
++}
++
++static int copy_image(AVCodecContext *avctx, AVFrame *frame, CVPixelBufferRef image)
++{
++    const enum AVPixelFormat fmt = av_map_videotoolbox_format_to_pixfmt(CVPixelBufferGetPixelFormatType(image));
++    const int width  = CVPixelBufferGetWidth(image);
++    const int height = CVPixelBufferGetHeight(image);
++    uint8_t *data[4] = { NULL };
++    int linesize[4]  = { 0 };
++    int ret;
++
++    if (fmt == AV_PIX_FMT_NONE || !CVPixelBufferIsPlanar(image) || CVPixelBufferGetPlaneCount(image) > 4)
++        return AVERROR_EXTERNAL;
++    if ((width != avctx->width || height != avctx->height) &&
++        (ret = ff_set_dimensions(avctx, width, height)) < 0)
++        return ret;
++    avctx->pix_fmt = fmt;
++    if ((ret = ff_get_buffer(avctx, frame, 0)) < 0)
++        return ret;
++
++    if (CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess)
++        return AVERROR_EXTERNAL;
++    for (int i = 0; i < CVPixelBufferGetPlaneCount(image); i++) {
++        data[i]     = CVPixelBufferGetBaseAddressOfPlane(image, i);
++        linesize[i] = CVPixelBufferGetBytesPerRowOfPlane(image, i);
++    }
++    av_image_copy2(frame->data, frame->linesize, data, linesize, fmt, width, height);
++    CVPixelBufferUnlockBaseAddress(image, kCVPixelBufferLock_ReadOnly);
++    return 0;
++}
++
++/** Return the picture to be shown first, waiting for it if necessary. */
++static int output_picture(AVCodecContext *avctx, AVFrame *frame)
++{
++    VTDecContext *c = avctx->priv_data;
++    VTPicture *p    = NULL;
++    int ret;
++
++    for (int i = 0; i < MAX_PICTURES; i++)
++        if (c->pictures[i].used && (!p || c->pictures[i].info.order < p->info.order))
++            p = &c->pictures[i];
++    if (!p)
++        return AVERROR(EAGAIN);
++    wait_for(c, p);
++
++    if (p->status || !p->image) {
++        av_log(avctx, AV_LOG_ERROR, "macOS could not decode a picture: %d\n", (int)p->status);
++        ret = AVERROR_INVALIDDATA;
++        goto end;
++    }
++    if ((ret = copy_image(avctx, frame, p->image)) < 0 ||
++        (ret = ff_decode_frame_props_from_pkt(avctx, frame, p->props)) < 0)
++        goto end;
++    frame->pkt_dts   = p->props->dts;
++    frame->pict_type = p->info.pict_type;
++    if (p->info.key)
++        frame->flags |= AV_FRAME_FLAG_KEY;
++    if (p->info.interlaced)
++        frame->flags |= AV_FRAME_FLAG_INTERLACED;
++    if (p->info.interlaced && p->info.top_field_first)
++        frame->flags |= AV_FRAME_FLAG_TOP_FIELD_FIRST;
++end:
++    release_picture(c, p);
++    return ret;
++}
++
++static int vt_receive_frame(AVCodecContext *avctx, AVFrame *frame)
++{
++    VTDecContext *c = avctx->priv_data;
++    int ret;
++
++    while (1) {
++        if (c->eof) {
++            ret = output_picture(avctx, frame);
++            return ret == AVERROR(EAGAIN) ? AVERROR_EOF : ret;
++        }
++        if (c->nb_pictures > FFMIN(c->stream.reorder, 16) + ASYNC_DEPTH - 1)
++            return output_picture(avctx, frame);
++
++        ret = ff_decode_get_packet(avctx, c->pkt);
++        if (ret == AVERROR_EOF) {
++            c->eof = 1;
++            if (c->half_picture && (ret = submit_half(avctx)) < 0)
++                return ret;
++            continue;
++        }
++        if (ret < 0)
++            return ret;
++        ret = send_packet(avctx, c->pkt);
++        av_packet_unref(c->pkt);
++        if (ret < 0)
++            return ret;
++    }
++}
++
++static void drop_pictures(VTDecContext *c)
++{
++    if (c->session)
++        VTDecompressionSessionWaitForAsynchronousFrames(c->session);
++    for (int i = 0; i < MAX_PICTURES; i++)
++        release_picture(c, &c->pictures[i]);
++    av_packet_free(&c->half_props);
++    c->half_picture = 0;
++    c->sample_size  = 0;
++}
++
++static av_cold void vt_flush(AVCodecContext *avctx)
++{
++    VTDecContext *c = avctx->priv_data;
++
++    drop_pictures(c);
++    ff_osdec_flush(&c->stream);
++    c->eof = 0;
++}
++
++static av_cold int vt_close(AVCodecContext *avctx)
++{
++    VTDecContext *c = avctx->priv_data;
++
++    if (c->sync_ready) {
++        drop_pictures(c);
++        close_session(c);
++        pthread_cond_destroy(&c->cond);
++        pthread_mutex_destroy(&c->mutex);
++        c->sync_ready = 0;
++    }
++    if (c->format)
++        CFRelease(c->format);
++    c->format = NULL;
++    ff_osdec_uninit(&c->stream);
++    av_freep(&c->sample);
++    av_packet_free(&c->pkt);
++    return 0;
++}
++
++/* macOS is not involved until the first packet is decoded, so asking for the properties of a
++ * file is quick and also works for streams it cannot decode. */
++static av_cold int vt_init(AVCodecContext *avctx)
++{
++    VTDecContext *c = avctx->priv_data;
++
++    if (pthread_mutex_init(&c->mutex, NULL))
++        return AVERROR(ENOMEM);
++    if (pthread_cond_init(&c->cond, NULL)) {
++        pthread_mutex_destroy(&c->mutex);
++        return AVERROR(ENOMEM);
++    }
++    c->sync_ready = 1;
++    c->pkt = av_packet_alloc();
++    if (!c->pkt)
++        return AVERROR(ENOMEM);
++    return ff_osdec_init(avctx, &c->stream);
++}
++
++#define VT_DECODER(NAME, ID, BSF) \
++    static const AVClass NAME ## _vt_class = {                                 \
++        .class_name = #NAME "_vt",                                             \
++        .item_name  = av_default_item_name,                                    \
++        .version    = LIBAVUTIL_VERSION_INT,                                   \
++    };                                                                         \
++    const FFCodec ff_ ## NAME ## _vt_decoder = {                               \
++        .p.name         = #NAME "_vt",                                         \
++        CODEC_LONG_NAME(#ID " via VideoToolbox"),                              \
++        .p.type         = AVMEDIA_TYPE_VIDEO,                                  \
++        .p.id           = AV_CODEC_ID_ ## ID,                                  \
++        .p.priv_class   = &NAME ## _vt_class,                                  \
++        .p.wrapper_name = "videotoolbox",                                      \
++        .priv_data_size = sizeof(VTDecContext),                                \
++        .init           = vt_init,                                             \
++        .close          = vt_close,                                            \
++        .flush          = vt_flush,                                            \
++        FF_CODEC_RECEIVE_FRAME_CB(vt_receive_frame),                           \
++        .bsfs           = BSF,                                                 \
++        .p.capabilities = AV_CODEC_CAP_DELAY | AV_CODEC_CAP_DR1,               \
++        .caps_internal  = FF_CODEC_CAP_INIT_CLEANUP |                          \
++                          FF_CODEC_CAP_SETS_PKT_DTS |                          \
++                          FF_CODEC_CAP_SETS_FRAME_PROPS |                      \
++                          FF_CODEC_CAP_SKIP_FRAME_FILL_PARAM,                  \
++    };
++
++#if CONFIG_H264_VT_DECODER
++VT_DECODER(h264, H264, "h264_mp4toannexb")
++#endif
++#if CONFIG_HEVC_VT_DECODER
++VT_DECODER(hevc, HEVC, "hevc_mp4toannexb")
++#endif
+--- a/libavformat/demux.c
++++ b/libavformat/demux.c
+@@ -767,6 +767,11 @@
+     if (sti->avctx->has_b_frames && avcodec_is_open(sti->avctx) &&
+         avpriv_h264_has_num_reorder_frames(sti->avctx) == sti->avctx->has_b_frames)
+         return 1;
++#elif CONFIG_H264_MF_DECODER || CONFIG_H264_VT_DECODER
++    /* These read the reordering from the headers or, failing that, from watching
++     * the headers of a few pictures. Nothing is decoded while probing. */
++    return (avcodec_is_open(sti->avctx) && avpriv_osdec_reorder_known(sti->avctx)) ||
++           sti->codec_info_nb_frames >= 20;
+ #endif
+     if (sti->avctx->has_b_frames < 3)
+         return sti->nb_decoded_frames >= 7;

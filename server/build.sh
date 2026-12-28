@@ -35,16 +35,19 @@ logged() { # log file, command...: quiet unless the command fails
 
 sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
 
-fetch() { # unpack the committed archive of the named source into ${SRC}/<name>
+fetch() { # unpack the committed archive of the named source into ${SRC}/<name>, apply patches/<name>.patch
   local archive="${SERVER_DIR}/third_party/$1.tar.xz" expected
   expected="$(awk -v f="$1.tar.xz" '$2 == f {print $1}' "${SERVER_DIR}/third_party/SHA256SUMS")"
   [[ -n "${expected}" ]] || die "Unknown source $1"
-  [[ "$(cat "${SRC}/$1.sha256" 2>/dev/null || true)" == "${expected}" && -d "${SRC}/$1" ]] && return 0
+  local patch="${SERVER_DIR}/patches/$1.patch" stamp="${expected}"
+  [[ ! -f "${patch}" ]] || stamp+=" $(sha256 "${patch}")"
+  [[ "$(cat "${SRC}/$1.sha256" 2>/dev/null || true)" == "${stamp}" && -d "${SRC}/$1" ]] && return 0
   [[ "$(sha256 "${archive}")" == "${expected}" ]] || die "$1: archive hash mismatch"
   log "Unpacking $1"
   rm -rf "${SRC:?}/${1:?}"
   tar -xf "${archive}" -C "${SRC}"
-  echo "${expected}" > "${SRC}/$1.sha256"
+  [[ ! -f "${patch}" ]] || patch -s -p1 -d "${SRC}/$1" <"${patch}" || die "$1: patch does not apply"
+  echo "${stamp}" > "${SRC}/$1.sha256"
 }
 
 pack() { # archive.tar.<gz|xz>, parent directory, name: without the builder's user name or file attributes
@@ -226,6 +229,11 @@ if ! "${SRC}/ffmpeg/configure" --prefix=/ffmpeg --extra-version=hanbam-server \
 fi
 grep -E 'WARNING|did not match|^License' configure.log || true
 grep -Eq '#define CONFIG_(GPL|NONFREE|VERSION3|GPLV3) 1' config.h && die "GPL/nonfree enabled"
+if [[ "${TARGET}" != linux-* ]]; then
+  # These belong to the operating system here, see configure_flags.sh.
+  grep -E '#define CONFIG_((H264|HEVC|AAC|AAC_LATM|AAC_FIXED)_DECODER|AAC_ENCODER) 1' config_components.h \
+    && die "FFmpeg's own H.264, HEVC or AAC codec enabled"
+fi
 # FFmpeg prints its configure line, so keep the build machine's paths out of it.
 sed -i.bak -e "/^#define FFMPEG_CONFIGURATION/s#${PREFIX}#/deps#g" \
   -e "/^#define FFMPEG_CONFIGURATION/s#${WORK}#/build#g" config.h

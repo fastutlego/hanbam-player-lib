@@ -16,4 +16,5 @@ ff "${V[@]}" "${A[@]}" -c:v mpeg4 -vtag XVID -c:a libmp3lame "${DIR}/mpeg4-mp3.a
 ff "${V[@]}" "${A[@]}" -c:v mpeg2video -c:a mp2 "${DIR}/mpeg2-mp2.ts"
 ff "${V[@]}" "${A[@]}" -c:v wmv2 -c:a wmav2 "${DIR}/wmv2-wmav2.wmv"
 ff "${A[@]}" -c:a flac "${DIR}/audio.flac"
+ff "${A[@]}" -c:a aac -ac 1 -ar 24000 -f adts "${DIR}/aac-24k.aac"
 printf '<SAMI><BODY><SYNC Start=500><P Class=KRCC>안녕하세요<SYNC Start=2500><P Class=KRCC>&nbsp;</BODY></SAMI>\n' | iconv -f UTF-8 -t CP949 > "${DIR}/korean-cp949.smi"

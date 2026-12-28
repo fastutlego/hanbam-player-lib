@@ -153,6 +153,10 @@ ff -i "$(in_ h264-aac.mp4)" -map 0:v -frames:v 1 -vf scale=480:-2 -c:v mjpeg -q:
 [[ "$(head -c 2 "${TMP}/thumb.jpg" | od -An -tx1 | tr -d ' \n')" == ffd8 ]] || fail "thumbnail is not a JPEG"
 ff -sub_charenc CP949 -i "$(in_ korean-cp949.smi)" -f srt "$(out_ sub.srt)" || fail "subtitle conversion"
 grep -q '안녕하세요' "${TMP}/sub.srt" || fail "Korean subtitle text lost"
+# Low rates in ADTS may be HE-AAC, which the systems must be told apart from its header.
+ff -i "$(in_ aac-24k.aac)" -ac 1 -ar 16000 -c:a pcm_s16le -f s16le "$(out_ low.pcm)" || fail "AAC at a low rate"
+size="$(wc -c < "${TMP}/low.pcm" | tr -d ' ')"
+[[ "${size}" -ge 124000 && "${size}" -le 136000 ]] || fail "AAC at a low rate: ${size} bytes instead of about 128000"
 pass "Remux, speech extraction, thumbnail and Korean subtitle conversion"
 if ff -i "http://127.0.0.1:9/x.mp4" -f null - 2>/dev/null; then fail "Network input accepted"; fi
 pass "Network input refused"

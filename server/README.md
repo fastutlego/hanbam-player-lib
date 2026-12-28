@@ -23,6 +23,9 @@ What the operating systems decode sets the limits on Windows and macOS:
 Windows N editions need the *Media Feature Pack*. Files a system cannot decode are still probed and can be sent
 unconverted. `-hwaccel auto` lets Windows decode on the graphics chip; without it Windows uses the processor.
 
+Both systems leave out what they cannot decode instead of guessing it: after a damaged spot the picture stands
+still until the next key frame.
+
 Linux needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36). macOS needs 12.0 or newer.
 
 ## Build

@@ -134,7 +134,17 @@ They replace FFmpeg's own decoders in the Windows and macOS builds. License: LGP
  extern const FFCodec ff_hevc_oh_encoder;
 --- a/libavcodec/audiotoolboxdec.c
 +++ b/libavcodec/audiotoolboxdec.c
-@@ -334,6 +334,17 @@
+@@ -29,7 +29,9 @@
+ #include "bytestream.h"
+ #include "codec_internal.h"
+ #include "decode.h"
++#include "get_bits.h"
+ #include "mpegaudiodecheader.h"
++#include "put_bits.h"
+ #include "libavutil/avassert.h"
+ #include "libavutil/channel_layout.h"
+ #include "libavutil/mem.h"
+@@ -334,6 +336,17 @@
              return AVERROR(ENOMEM);
          status = AudioFormatGetProperty(kAudioFormatProperty_FormatInfo,
                                          cookie_size, cookie, &format_size, &in_format);
@@ -152,6 +162,51 @@ They replace FFmpeg's own decoders in the Windows and macOS builds. License: LGP
          if (cookie != at->extradata)
              av_free(cookie);
          if (status != 0) {
+@@ -486,6 +499,36 @@
+     }
+ }
+ 
++/** An ADTS header has no room to say that HE-AAC follows, so at rates where that is usual say it
++ * here. Plain AAC-LC then only comes out at twice its rate, and in stereo. */
++static void ffat_announce_he_aac(ATDecodeContext *at)
++{
++    GetBitContext gb;
++    PutBitContext pb;
++    int rate, channels, rest;
++
++    if (at->extradata_size != 2)
++        return;
++    init_get_bits8(&gb, at->extradata, 2);
++    if (get_bits(&gb, 5) != 2) // AAC-LC
++        return;
++    rate     = get_bits(&gb, 4);
++    channels = get_bits(&gb, 4);
++    rest     = get_bits(&gb, 3);
++    if (rate < 6 || rate > 11 || !channels) // 24 to 8 kHz
++        return;
++
++    init_put_bits(&pb, at->extradata, 4);
++    put_bits(&pb, 5, channels == 1 ? 29 : 5); // with parametric stereo or without
++    put_bits(&pb, 4, rate);
++    put_bits(&pb, 4, channels);
++    put_bits(&pb, 4, rate - 3); // twice the rate
++    put_bits(&pb, 5, 2);
++    put_bits(&pb, 3, rest);
++    flush_put_bits(&pb);
++    at->extradata_size = 4;
++}
++
+ static int ffat_decode(AVCodecContext *avctx, AVFrame *frame,
+                        int *got_frame_ptr, AVPacket *avpkt)
+ {
+@@ -507,6 +550,7 @@
+                     return AVERROR(ENOMEM);
+                 at->extradata_size = side_data_size;
+                 memcpy(at->extradata, side_data, side_data_size);
++                ffat_announce_he_aac(at);
+             }
+         }
+     }
 --- a/libavcodec/internal.h
 +++ b/libavcodec/internal.h
 @@ -165,6 +165,7 @@

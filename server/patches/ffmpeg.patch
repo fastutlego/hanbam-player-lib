@@ -132,6 +132,26 @@ They replace FFmpeg's own decoders in the Windows and macOS builds. License: LGP
  extern const FFCodec ff_hevc_nvenc_encoder;
  extern const FFCodec ff_hevc_oh_decoder;
  extern const FFCodec ff_hevc_oh_encoder;
+--- a/libavcodec/audiotoolboxdec.c
++++ b/libavcodec/audiotoolboxdec.c
+@@ -334,6 +334,17 @@
+             return AVERROR(ENOMEM);
+         status = AudioFormatGetProperty(kAudioFormatProperty_FormatInfo,
+                                         cookie_size, cookie, &format_size, &in_format);
++        if (!status && avctx->codec_id == AV_CODEC_ID_AAC) {
++            /* FormatInfo describes the AAC-LC core. HE-AAC is only decoded in full,
++             * with its upper frequencies and at its full rate, if asked for by the
++             * richest format, which is the first in the list. */
++            const AudioFormatInfo info = { in_format, cookie, cookie_size };
++            AudioFormatListItem list[8];
++            UInt32 list_size = sizeof(list);
++            if (!AudioFormatGetProperty(kAudioFormatProperty_FormatList, sizeof(info), &info,
++                                        &list_size, list) && list_size >= sizeof(list[0]))
++                in_format = list[0].mASBD;
++        }
+         if (cookie != at->extradata)
+             av_free(cookie);
+         if (status != 0) {
 --- a/libavcodec/internal.h
 +++ b/libavcodec/internal.h
 @@ -165,6 +165,7 @@
@@ -1693,7 +1713,7 @@ They replace FFmpeg's own decoders in the Windows and macOS builds. License: LGP
 +#endif /* AVCODEC_OSDEC_H2645_H */
 --- a/libavcodec/videotoolboxdec.c
 +++ b/libavcodec/videotoolboxdec.c
-@@ -0,0 +1,587 @@
+@@ -0,0 +1,599 @@
 +/*
 + * H.264 and HEVC decoding through VideoToolbox, without FFmpeg decoding anything itself
 + *
@@ -1776,6 +1796,7 @@ They replace FFmpeg's own decoders in the Windows and macOS builds. License: LGP
 +    OSDecPicture half_info;
 +    AVPacket    *half_props;
 +    int          eof;
++    int          worked;     ///< at least one picture was decoded
 +} VTDecContext;
 +
 +static void output_callback(void *opaque, void *source, OSStatus status, VTDecodeInfoFlags flags,
@@ -2126,7 +2147,8 @@ They replace FFmpeg's own decoders in the Windows and macOS builds. License: LGP
 +    return 0;
 +}
 +
-+/** Return the picture to be shown first, waiting for it if necessary. */
++/** Return the picture to be shown first, waiting for it if necessary.
++ * AVERROR_INVALIDDATA stands for a damaged one that is best passed over. */
 +static int output_picture(AVCodecContext *avctx, AVFrame *frame)
 +{
 +    VTDecContext *c = avctx->priv_data;
@@ -2141,10 +2163,14 @@ They replace FFmpeg's own decoders in the Windows and macOS builds. License: LGP
 +    wait_for(c, p);
 +
 +    if (p->status || !p->image) {
-+        av_log(avctx, AV_LOG_ERROR, "macOS could not decode a picture: %d\n", (int)p->status);
-+        ret = AVERROR_INVALIDDATA;
++        // One damaged spot costs all pictures up to the next key frame. That is no reason for
++        // the caller to give up on the file, unless nothing could be decoded at all.
++        av_log(avctx, c->worked ? AV_LOG_WARNING : AV_LOG_ERROR,
++               "macOS could not decode a picture: %d\n", (int)p->status);
++        ret = c->worked ? AVERROR_INVALIDDATA : AVERROR_EXTERNAL;
 +        goto end;
 +    }
++    c->worked = 1;
 +    if ((ret = copy_image(avctx, frame, p->image)) < 0 ||
 +        (ret = ff_decode_frame_props_from_pkt(avctx, frame, p->props)) < 0)
 +        goto end;
@@ -2169,10 +2195,16 @@ They replace FFmpeg's own decoders in the Windows and macOS builds. License: LGP
 +    while (1) {
 +        if (c->eof) {
 +            ret = output_picture(avctx, frame);
++            if (ret == AVERROR_INVALIDDATA)
++                continue;
 +            return ret == AVERROR(EAGAIN) ? AVERROR_EOF : ret;
 +        }
-+        if (c->nb_pictures > FFMIN(c->stream.reorder, 16) + ASYNC_DEPTH - 1)
-+            return output_picture(avctx, frame);
++        if (c->nb_pictures > FFMIN(c->stream.reorder, 16) + ASYNC_DEPTH - 1) {
++            ret = output_picture(avctx, frame);
++            if (ret == AVERROR_INVALIDDATA)
++                continue;
++            return ret;
++        }
 +
 +        ret = ff_decode_get_packet(avctx, c->pkt);
 +        if (ret == AVERROR_EOF) {
